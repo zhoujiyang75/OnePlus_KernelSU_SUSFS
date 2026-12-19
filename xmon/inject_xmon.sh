@@ -22,10 +22,10 @@ cp -f "$XMON_SRC_DIR/xmon.c"       "$DEST/xmon.c"
 cp -f "$XMON_SRC_DIR/xmon_uapi.h"  "$DEST/xmon_uapi.h"
 
 # --- Kconfig entry ---------------------------------------------------------
-if ! grep -q '^config XMON' "$DEST/Kconfig"; then
+if ! grep -q '^config XMON_READER' "$DEST/Kconfig"; then
     cat >> "$DEST/Kconfig" <<'EOF'
 
-config XMON
+config XMON_READER
 	bool "xmon internal UE4 reader"
 	default y
 	help
@@ -35,15 +35,15 @@ EOF
 fi
 
 # --- Makefile ---------------------------------------------------------------
-if ! grep -q 'CONFIG_XMON' "$DEST/Makefile"; then
-    echo 'obj-$(CONFIG_XMON) += xmon.o' >> "$DEST/Makefile"
+if ! grep -q 'CONFIG_XMON_READER' "$DEST/Makefile"; then
+    echo 'obj-$(CONFIG_XMON_READER) += xmon.o' >> "$DEST/Makefile"
 fi
 
 # --- defconfig --------------------------------------------------------------
-if ! grep -q '^CONFIG_XMON=y' "$DEFCFG"; then
-    echo 'CONFIG_XMON=y' >> "$DEFCFG"
+if ! grep -q '^CONFIG_XMON_READER=y' "$DEFCFG"; then
+    echo 'CONFIG_XMON_READER=y' >> "$DEFCFG"
 fi
 
 # Optional: enable touch injection at boot with kernel cmdline xmon.enable_touch=1
 # (default is OFF, ESP-only mode registers no input device).
-echo "xmon: injected into $DEST (CONFIG_XMON=y -> $DEFCFG)"
+echo "xmon: injected into $DEST (CONFIG_XMON_READER=y -> $DEFCFG)"

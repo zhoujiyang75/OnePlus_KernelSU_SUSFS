@@ -2,7 +2,7 @@
 /*
  * xmon.c - PUBGM (和平精英 1.39.13 / libUE4.so) kernel-side ESP reader.
  *
- * Build INTO the kernel (drivers/misc/xmon.c, CONFIG_XMON=y, late_initcall),
+ * Build INTO the kernel (drivers/misc/xmon.c, CONFIG_XMON_READER=y, late_initcall),
  * not as an external module: the driver must not appear in /proc/modules,
  * and access_process_vm()/kallsyms are not exported to GKI modules.
  *
@@ -21,6 +21,10 @@
  *
  * Offsets below are for 1.39.13 (versionCode 16220), dumped and live-verified
  * on 2026-12-19. After a game update only the R_* / offset macros change.
+ *
+ * NOTE: the Kconfig symbol is XMON_READER, NOT XMON. CONFIG_XMON is an
+ * existing PowerPC debugger option; selecting it on arm64 makes
+ * drivers/tty/hvc/hvc_console.h include a non-existent <asm/xmon.h>.
  */
 
 #include <linux/module.h>
