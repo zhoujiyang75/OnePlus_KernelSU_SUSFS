@@ -173,6 +173,21 @@ static int xm_f32(struct task_struct *t, u64 addr, float *v)
 	return r;
 }
 
+/* IEEE-754 bit comparisons keep floating-point instructions and compiler-rt
+ * helpers out of arm64 kernel code compiled with -mgeneral-regs-only.
+ * Positive finite floats have the same ordering as their unsigned bit values.
+ */
+static bool xm_camera_valid_bits(const u32 loc[3], u32 fov)
+{
+	u32 x = loc[0] & 0x7fffffffU;
+	u32 y = loc[1] & 0x7fffffffU;
+	u32 z = loc[2] & 0x7fffffffU;
+
+	return fov > 0x41200000U && fov < 0x432a0000U && /* 10 < fov < 170 */
+	       x < 0x7f800000U && y < 0x7f800000U && z < 0x7f800000U &&
+	       (x > 0x3f800000U || y > 0x3f800000U || z > 0x3f800000U);
+}
+
 static inline bool xm_ptr(u64 v)
 {
 	return v >= 0x1000000000ULL && v < 0x800000000000ULL;
@@ -436,21 +451,18 @@ static int xm_fill_frame(struct task_struct *t, struct xm_frame *fr)
 
 	/* camera POV (verified live: FOV 80.0, rot yaw -90, loc behind pawn) */
 	if (xm_ptr(pcm)) {
-		float loc[3] = {0}, rot[3] = {0}, fov = 0, aspect = 0;
+		u32 loc[3] = {0}, rot[3] = {0}, fov = 0, aspect = 0;
 		u32 ok = 0;
 
 		if (!xm_r(t, pcm + PCM_CACHE_POV_LOC, loc, sizeof(loc)) &&
 		    !xm_r(t, pcm + PCM_CACHE_POV_ROT, rot, sizeof(rot)) &&
-		    !xm_f32(t, pcm + PCM_CACHE_POV_FOV, &fov) &&
-		    !xm_f32(t, pcm + PCM_CACHE_POV_ASPECT, &aspect)) {
+		    !xm_u32(t, pcm + PCM_CACHE_POV_FOV, &fov) &&
+		    !xm_u32(t, pcm + PCM_CACHE_POV_ASPECT, &aspect)) {
 			memcpy(fr->cam.loc, loc, sizeof(loc));
 			memcpy(fr->cam.rot, rot, sizeof(rot));
-			fr->cam.fov = fov;
-			fr->cam.aspect = aspect;
-			if (fov > 10.0f && fov < 170.0f &&
-			    ((loc[0] > 1.0f || loc[0] < -1.0f) ||
-			     (loc[1] > 1.0f || loc[1] < -1.0f) ||
-			     (loc[2] > 1.0f || loc[2] < -1.0f)))
+			memcpy(&fr->cam.fov, &fov, sizeof(fov));
+			memcpy(&fr->cam.aspect, &aspect, sizeof(aspect));
+			if (xm_camera_valid_bits(loc, fov))
 				ok = 1;
 		}
 		fr->cam.valid = ok;
