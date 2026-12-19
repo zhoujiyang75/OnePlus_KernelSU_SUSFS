@@ -11,7 +11,6 @@
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/fs.h>
-#include <linux/miscdevice.h>
 #include <linux/uaccess.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
@@ -85,7 +84,7 @@ static struct ext_offsets ext_ofs = {
 #define CHAR_BDEAD             (ext_ofs.char_bdead)
 #define FUOBJECT_ITEM_SIZE     0x18
 
-#define EXT_DEV_NAME   "msm_diag"
+#define EXT_DEV_NAME   "nvmem"
 #define EXT_BATCH      256
 #define EXT_CCACHE_SZ  1024
 #define EXT_MAX_ACTORS 8192
@@ -629,27 +628,21 @@ static const struct file_operations ext_fops = {
 #endif
 };
 
-static struct miscdevice ext_misc = {
-	.minor = MISC_DYNAMIC_MINOR,
-	.name = EXT_DEV_NAME,
-	.fops = &ext_fops,
-	.mode = 0666,
-};
+static unsigned int ext_major;
 
 static int __init ext_init(void)
 {
-	int ret;
+	int ret = register_chrdev(0, EXT_DEV_NAME, &ext_fops);
 
-	ret = misc_register(&ext_misc);
-	if (ret) {
+	if (ret < 0)
 		return ret;
-	}
+	ext_major = (unsigned int)ret;
 	return 0;
 }
 
 static void __exit ext_exit(void)
 {
-	misc_deregister(&ext_misc);
+	unregister_chrdev(ext_major, EXT_DEV_NAME);
 }
 
 late_initcall(ext_init);
