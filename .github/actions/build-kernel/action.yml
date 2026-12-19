@@ -1923,6 +1923,13 @@ runs:
           patch -p1 < "$KERNEL_PATCHES_FOLDER/common/vendor_modules/0001-Support-conditional-vendor-modules-blacklisting-6.1-and-above.patch"
         fi
         
+    - name: Inject xmon driver
+      shell: bash
+      run: |
+        set -euo pipefail
+        chmod +x "$GITHUB_WORKSPACE/xmon/inject_xmon.sh"
+        XMON_SRC_DIR="$GITHUB_WORKSPACE/xmon" "$GITHUB_WORKSPACE/xmon/inject_xmon.sh"
+
     - name: Build Kernel
       id: build_kernel_step
       shell: bash
