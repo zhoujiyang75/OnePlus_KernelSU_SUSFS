@@ -86,7 +86,7 @@ on:
 
 jobs:
   set-op-model:
-    runs-on: local-d4
+    runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
       device_count: ${{ steps.set-matrix.outputs.count }}
@@ -105,6 +105,10 @@ jobs:
     steps:
       - name: 📥 Checkout Code (to access configs/)
         uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            configs/
+          sparse-checkout-cone-mode: false
 
       - name: 🔍 Generate build matrix
         id: set-matrix
@@ -545,7 +549,7 @@ jobs:
 
   prepare_ccache:
     name: Prepare ccache binary (download once)
-    runs-on: local-d4
+    runs-on: ubuntu-24.04
     steps:
       # Download the custom ccache binary ONCE for the whole matrix and share it as
       # an artifact. Previously every parallel matrix job curl'd the same GitHub raw
@@ -587,7 +591,7 @@ jobs:
       !cancelled() &&
       needs.set-op-model.result == 'success' &&
       (needs.mirror_toolchain.result == 'success' || needs.mirror_toolchain.result == 'skipped')
-    runs-on: local-d4
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.set-op-model.outputs.matrix) }}
@@ -607,11 +611,33 @@ jobs:
       - name: Install Minimal Dependencies
         run: |
           set -euo pipefail
-          for tool in git curl clang lld flex bison rsync unzip jq bc dos2unix kmod pigz lz4 ccache python3 make gcc g++ pahole; do
-            command -v "$tool" >/dev/null 2>&1 || { echo "missing dependency: $tool"; exit 1; }
+          echo "::group::Install dependencies"
+
+          # Remove third-party repos that cause rate-limiting/403s on GitHub runners
+          sudo rm -f /etc/apt/sources.list.d/*microsoft*.list /etc/apt/sources.list.d/*azure*.list || true
+
+          # Retry loop for network resilience
+          for i in {1..5}; do
+            echo "Attempt $i: apt-get update..."
+            if sudo apt-get update -qq; then
+              break
+            fi
+            if [ "$i" -eq 5 ]; then
+              echo "❌ Failed after 5 attempts."
+              exit 1
+            fi
+            sleep 3
           done
-          test -f /usr/include/elf.h && test -f /usr/include/openssl/ssl.h
-          echo "Dependencies already installed"
+
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git curl ca-certificates build-essential clang lld flex bison \
+            libelf-dev libssl-dev libncurses-dev zlib1g-dev liblz4-tool \
+            libxml2-utils rsync unzip dwarves file python3 ccache jq bc dos2unix kmod libdw-dev elfutils pigz
+          
+          sudo apt-get clean
+          
+          echo "✅ Dependencies installed"
+          echo "::endgroup::"
 
       - name: Get prebuilt ccache (downloaded once by prepare_ccache)
         uses: actions/download-artifact@v8
@@ -841,7 +867,7 @@ jobs:
 
   trigger-release:
     needs: [set-op-model, build]
-    runs-on: local-d4
+    runs-on: ubuntu-24.04
     if: |
       !cancelled() &&
       inputs.make_release == true &&
