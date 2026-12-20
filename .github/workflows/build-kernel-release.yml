@@ -200,7 +200,7 @@ jobs:
           merged_matrix=$(jq -n \
             --slurpfile devices matrix.json \
             --slurpfile ksu_list ksu_temp.json \
-            '[ $devices[0][] as $dev | $ksu_list[0][] as $ksu | ($dev + {ksu_type: $ksu.type, ksu_hash: $ksu.hash}) ]')
+            '[ $devices[0][] as $dev | $ksu_list[0][] as $ksu | ($dev + {ksu_type: $ksu.type, ksu_hash: $ksu.hash}) ] | map(if .ksu_type == "NONE" then .susfs = false | .bbg = false | .usbadb_gate = false else . end)')
           
           rm ksu_temp.json
           final_count=$(echo "$merged_matrix" | jq 'length')
@@ -215,6 +215,10 @@ jobs:
           ksu_type=$(echo "$ksu_options_normalized" | jq -r '.[0].type')
           ksu_ref=$(echo "$ksu_options_normalized" | jq -r '.[0].hash')
           
+          if [ "$ksu_type" = "NONE" ]; then
+            echo "ksu_resolved_hash=none" >> "$GITHUB_OUTPUT"
+            merged_matrix=$(echo "$merged_matrix" | jq 'map(.ksu_resolved_hash = "none")')
+          else
           if [ "$ksu_type" == "KSUN" ]; then
             KSU_REPO_OWNER="KernelSU-Next"
             KSU_REPO_NAME="KernelSU-Next"
@@ -271,6 +275,7 @@ jobs:
           
           # Inject ksu_resolved_hash into each device in the matrix
           merged_matrix=$(echo "$merged_matrix" | jq  --arg resolved_sha "$resolved_sha" 'map(.ksu_resolved_hash = $resolved_sha)')
+          fi
           
           # SUSFS hash fetch
           SUSFS_REPO="https://gitlab.com/simonpunk/susfs4ksu.git"
