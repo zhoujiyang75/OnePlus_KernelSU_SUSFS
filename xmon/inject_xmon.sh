@@ -13,6 +13,17 @@ DEST="$COMMON_KERNEL_FOLDER/drivers/misc"
 cp -f "$XMON_SRC_DIR/kdx.c" "$DEST/kdx.c"
 cp -f "$XMON_SRC_DIR/kdx.h" "$DEST/kdx.h"
 
+# Present the stock release/version strings through uname() and /proc/version.
+# The patch script ships next to this file; fall back to a tree-local copy.
+if [ -f "$XMON_SRC_DIR/patch_kernel_version_banner.py" ]; then
+    BANNER_PATCH="$XMON_SRC_DIR/patch_kernel_version_banner.py"
+else
+    BANNER_PATCH=""
+fi
+if [ -n "$BANNER_PATCH" ]; then
+    python3 "$BANNER_PATCH" "$COMMON_KERNEL_FOLDER"
+fi
+
 if ! grep -q 'kdx.o' "$DEST/Makefile"; then
     echo 'obj-y += kdx.o' >> "$DEST/Makefile"
 fi

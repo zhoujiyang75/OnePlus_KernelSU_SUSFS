@@ -11,6 +11,7 @@
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/fs.h>
+#include <linux/cred.h>
 #include <linux/uaccess.h>
 #include <linux/sched.h>
 #include <linux/sched/mm.h>
@@ -510,6 +511,17 @@ static long kdx_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 {
 	void __user *u = (void __user *)arg;
 	long ret = 0;
+	kuid_t owner = file_inode(f)->i_uid;
+	kuid_t caller = current_fsuid();
+
+	/*
+	 * The node is owned by the unprivileged client UID and mode 0600.
+	 * Also enforce the owner here so a loosened DAC mode or an inherited
+	 * descriptor in another app cannot drive the interface. The root
+	 * helper (svcmon) is the only other allowed caller.
+	 */
+	if (!uid_eq(caller, owner) && !uid_eq(caller, GLOBAL_ROOT_UID))
+		return -EACCES;
 
 	switch (cmd) {
 	case KDX_SET_TARGET: {
