@@ -25,13 +25,9 @@
 #include <linux/ioctl.h>
 #include <linux/mutex.h>
 #include <linux/device.h>
-#include <linux/workqueue.h>
-#include <linux/mnt_idmapping.h>
-#include <linux/xattr.h>
 #include <linux/mmap_lock.h>
 #include <linux/sched/signal.h>
 #include <linux/dcache.h>
-#include <linux/namei.h>
 #include <linux/jiffies.h>
 #include <linux/uidgid.h>
 
@@ -101,9 +97,9 @@ static struct kdx_offsets kdx_ofs = {
 #define KDX_MAX_ACTORS 8192
 #define KDX_APP_UID    10349
 #define KDX_APP_GID    10349
-#define KDX_NODE_PATH  "/dev/.nvmem"
-#define KDX_NODE_CTX   "u:object_r:gpu_device:s0"
 #define KDX_TARGET_COMM "com.tencent.tmg"
+#define KDX_NODE_NAME  "ashmem7c4e2a91"
+#define KDX_CLASS_NAME "ashmem"
 
 struct kdx_item { __u64 obj; __u64 a; __u64 b; };
 
@@ -121,8 +117,6 @@ static struct kdx_ccent kdx_ccache[KDX_CCACHE_SZ];
 static struct class *kdx_class;
 static struct device *kdx_device;
 static unsigned long kdx_next_scan;
-static void kdx_node_work_fn(struct work_struct *work);
-static DECLARE_DELAYED_WORK(kdx_node_work, kdx_node_work_fn);
 
 
 /* ------------------------------ primitives ------------------------------- */
@@ -599,65 +593,20 @@ static void kdx_autodetect_locked(void)
 	}
 }
 
-/*
- * devtmpfs creates the node root-owned. Periodically apply the owner UID,
- * mode and SELinux label the client needs; ueventd may reset them at boot.
- * The caller UID check in kdx_ioctl remains the authoritative gate.
- */
-static void kdx_node_work_fn(struct work_struct *work)
-{
-	struct path path;
-	struct inode *inode;
-	struct iattr attr;
-	kuid_t want_uid = KUIDT_INIT(KDX_APP_UID);
-	kgid_t want_gid = KGIDT_INIT(KDX_APP_GID);
-	char ctx[64];
-	ssize_t n;
-
-	if (kern_path(KDX_NODE_PATH, LOOKUP_FOLLOW, &path) == 0) {
-		inode = d_inode(path.dentry);
-		if (inode) {
-			if (!uid_eq(inode->i_uid, want_uid) ||
-			    !gid_eq(inode->i_gid, want_gid)) {
-				memset(&attr, 0, sizeof(attr));
-				attr.ia_valid = ATTR_UID | ATTR_GID;
-				attr.ia_uid = want_uid;
-				attr.ia_gid = want_gid;
-				notify_change(&nop_mnt_idmap, path.dentry, &attr, NULL);
-			}
-			if ((inode->i_mode & 0777) != 0600) {
-				memset(&attr, 0, sizeof(attr));
-				attr.ia_valid = ATTR_MODE;
-				attr.ia_mode = 0600;
-				notify_change(&nop_mnt_idmap, path.dentry, &attr, NULL);
-			}
-			n = vfs_getxattr(&nop_mnt_idmap, path.dentry, "security.selinux",
-					 ctx, sizeof(ctx) - 1);
-			if (n <= 0 || strncmp(ctx, KDX_NODE_CTX, strlen(KDX_NODE_CTX)) != 0) {
-				vfs_setxattr(&nop_mnt_idmap, path.dentry, "security.selinux",
-					     KDX_NODE_CTX, strlen(KDX_NODE_CTX) + 1, 0);
-			}
-		}
-		path_put(&path);
-	}
-	schedule_delayed_work(&kdx_node_work, msecs_to_jiffies(5000));
-}
-
 /* --------------------------------- ioctl --------------------------------- */
 static long kdx_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 {
 	void __user *u = (void __user *)arg;
 	long ret = 0;
-	kuid_t owner = file_inode(f)->i_uid;
 	kuid_t caller = current_fsuid();
 
 	/*
-	 * The node is owned by the unprivileged client UID and mode 0600.
-	 * Also enforce the owner here so a loosened DAC mode or an inherited
-	 * descriptor in another app cannot drive the interface. The root
-	 * helper (svcmon) is the only other allowed caller.
+	 * The node is reachable through the generic ashmem device class, so
+	 * enforce the authorised client UID here. Only the unprivileged client
+	 * (UID 10349) and the root context are allowed to drive the interface.
 	 */
-	if (!uid_eq(caller, owner) && !uid_eq(caller, GLOBAL_ROOT_UID))
+	if (!uid_eq(caller, GLOBAL_ROOT_UID) &&
+	    !uid_eq(caller, KUIDT_INIT(KDX_APP_UID)))
 		return -EACCES;
 
 	mutex_lock(&kdx_lock);
@@ -783,13 +732,6 @@ static const struct file_operations kdx_fops = {
 
 static unsigned int kdx_major;
 
-static char *kdx_class_devnode(const struct device *dev, umode_t *mode)
-{
-	if (mode)
-		*mode = 0600;
-	return NULL;
-}
-
 static int __init kdx_init(void)
 {
 	int ret = register_chrdev(0, KDX_DEV_NAME, &kdx_fops);
@@ -798,15 +740,14 @@ static int __init kdx_init(void)
 		return ret;
 	kdx_major = (unsigned int)ret;
 
-	kdx_class = class_create("kdx");
+	kdx_class = class_create(KDX_CLASS_NAME);
 	if (IS_ERR(kdx_class)) {
 		ret = PTR_ERR(kdx_class);
 		kdx_class = NULL;
 		unregister_chrdev(kdx_major, KDX_DEV_NAME);
 		return ret;
 	}
-	kdx_class->devnode = kdx_class_devnode;
-	kdx_device = device_create(kdx_class, NULL, MKDEV(kdx_major, 0), NULL, ".nvmem");
+	kdx_device = device_create(kdx_class, NULL, MKDEV(kdx_major, 0), NULL, KDX_NODE_NAME);
 	if (IS_ERR(kdx_device)) {
 		ret = PTR_ERR(kdx_device);
 		kdx_device = NULL;
@@ -815,13 +756,11 @@ static int __init kdx_init(void)
 		unregister_chrdev(kdx_major, KDX_DEV_NAME);
 		return ret;
 	}
-	schedule_delayed_work(&kdx_node_work, msecs_to_jiffies(3000));
 	return 0;
 }
 
 static void __exit kdx_exit(void)
 {
-	cancel_delayed_work_sync(&kdx_node_work);
 	if (kdx_device)
 		device_destroy(kdx_class, MKDEV(kdx_major, 0));
 	if (kdx_class)
