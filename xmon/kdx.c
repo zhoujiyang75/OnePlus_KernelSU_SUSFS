@@ -98,6 +98,7 @@ static struct kdx_offsets kdx_ofs = {
 #define KDX_APP_UID    10349
 #define KDX_APP_GID    10349
 #define KDX_TARGET_COMM "com.tencent.tmg"
+#define KDX_TARGET_COMM2 "MainThread-UE4"
 #define KDX_NODE_NAME  "ashmem7c4e2a91"
 #define KDX_CLASS_NAME "ashmem"
 
@@ -541,7 +542,8 @@ static void kdx_autodetect_locked(void)
 
 	rcu_read_lock();
 	for_each_process(p) {
-		if (strncmp(p->comm, KDX_TARGET_COMM, strlen(KDX_TARGET_COMM)) == 0) {
+		if (strncmp(p->comm, KDX_TARGET_COMM, strlen(KDX_TARGET_COMM)) == 0 ||
+		    strncmp(p->comm, KDX_TARGET_COMM2, strlen(KDX_TARGET_COMM2)) == 0) {
 			cand = p;
 			get_task_struct(cand);
 			break;
