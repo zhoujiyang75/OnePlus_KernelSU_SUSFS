@@ -1,29 +1,29 @@
 /* SPDX-License-Identifier: GPL-2.0 */
-#ifndef EXT_DIAG_UAPI_H
-#define EXT_DIAG_UAPI_H
+#ifndef KDX_DIAG_UAPI_H
+#define KDX_DIAG_UAPI_H
 
 #include <linux/types.h>
 #include <linux/ioctl.h>
 
-#define EXT_MAX_ENT      128
-#define EXT_NAME_LEN     48
+#define KDX_MAX_ENT      128
+#define KDX_NAME_LEN     48
 
-#define EXT_FLAG_AI      0x01u
-#define EXT_FLAG_DEAD    0x02u
-#define EXT_FLAG_LOCAL   0x04u
+#define KDX_FLAG_AI      0x01u
+#define KDX_FLAG_DEAD    0x02u
+#define KDX_FLAG_LOCAL   0x04u
 
-struct ext_ent {
+struct kdx_ent {
     __u64 actor;
     __u32 player_key;
     __s32 team;
     float x, y, z;
     float hp;
     __u32 flags;
-    char  name[EXT_NAME_LEN];
+    char  name[KDX_NAME_LEN];
     __u32 pad;
 };
 
-struct ext_cam {
+struct kdx_cam {
     float loc[3];
     float rot[3];
     float fov;
@@ -32,20 +32,20 @@ struct ext_cam {
     __u32 pad;
 };
 
-struct ext_frame {
-    struct ext_cam cam;
+struct kdx_frame {
+    struct kdx_cam cam;
     __u32 count;
     __u32 pad;
-    struct ext_ent ent[EXT_MAX_ENT];
+    struct kdx_ent ent[KDX_MAX_ENT];
 };
 
-struct ext_target {
+struct kdx_target {
     __u32 pid;
     __u32 pad;
     __u64 base;
 };
 
-struct ext_world {
+struct kdx_world {
     __u64 world;
     __u64 persistent_level;
     __u64 gamestate;
@@ -57,7 +57,7 @@ struct ext_world {
     __u32 pad;
 };
 
-struct ext_offsets {
+struct kdx_offsets {
     __u32 r_guobjects;
     __u32 r_gnames;
     __u32 fuobject_items;
@@ -86,11 +86,11 @@ struct ext_offsets {
     __u32 char_bdead;
 };
 
-#define EXT_IOC_MAGIC    0x9d
-#define EXT_SET_TARGET   _IOW(EXT_IOC_MAGIC, 1, struct ext_target)
-#define EXT_DISCOVER     _IOR(EXT_IOC_MAGIC, 2, struct ext_world)
-#define EXT_POLL         _IOR(EXT_IOC_MAGIC, 3, struct ext_frame)
-#define EXT_SET_OFFSETS  _IOW(EXT_IOC_MAGIC, 6, struct ext_offsets)
-#define EXT_RESET        _IO(EXT_IOC_MAGIC, 5)
+#define KDX_IOC_MAGIC    0x9d
+#define KDX_SET_TARGET   _IOW(KDX_IOC_MAGIC, 1, struct kdx_target)
+#define KDX_DISCOVER     _IOR(KDX_IOC_MAGIC, 2, struct kdx_world)
+#define KDX_POLL         _IOR(KDX_IOC_MAGIC, 3, struct kdx_frame)
+#define KDX_SET_OFFSETS  _IOW(KDX_IOC_MAGIC, 6, struct kdx_offsets)
+#define KDX_RESET        _IO(KDX_IOC_MAGIC, 5)
 
-#endif /* EXT_DIAG_UAPI_H */
+#endif /* KDX_DIAG_UAPI_H */

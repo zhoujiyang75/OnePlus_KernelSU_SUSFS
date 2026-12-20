@@ -1,0 +1,651 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * Internal read-only UE4 memory inspection helper (built into the kernel).
+ * Offsets are supplied by the privileged userspace client via KDX_SET_OFFSETS.
+ *
+ * This file is compiled unconditionally as obj-y; it has no Kconfig symbol
+ * so it does not appear in /proc/config.gz.
+ */
+
+#include <linux/module.h>
+#include <linux/kernel.h>
+#include <linux/init.h>
+#include <linux/fs.h>
+#include <linux/uaccess.h>
+#include <linux/sched.h>
+#include <linux/sched/mm.h>
+#include <linux/sched/task.h>
+#include <linux/pid.h>
+#include <linux/mm.h>
+#include <linux/slab.h>
+#include <linux/delay.h>
+#include <linux/random.h>
+#include <linux/string.h>
+#include <linux/ioctl.h>
+#include <linux/mutex.h>
+
+#include "kdx.h"
+
+/* Runtime-configurable offsets (defaults match PUBGM 1.39.13 / 16220). */
+static struct kdx_offsets kdx_ofs = {
+	.r_guobjects = 0x17E8B480u,
+	.r_gnames = 0x176E6650u,
+	.fuobject_items = 0xC8u,
+	.fuobject_num = 0x100u,
+	.uobj_class_private = 0x10u,
+	.uobj_fname_index = 0x18u,
+	.fname_block_shift = 14u,
+	.fname_entry_string = 0x0Cu,
+	.world_persistent_level = 0xB8u,
+	.world_gamestate = 0xAD8u,
+	.level_aactors = 0xA0u,
+	.level_aactors_num = 0xA8u,
+	.actor_root_component = 0x260u,
+	.scenecomp_world_transl = 0x200u,
+	.pc_acknowledged_pawn = 0x660u,
+	.pc_camera_manager = 0x680u,
+	.pcm_pov_loc = 0x650u,
+	.pcm_pov_rot = 0x668u,
+	.pcm_pov_fov = 0x680u,
+	.pcm_pov_aspect = 0x6A8u,
+	.char_playername = 0xAF8u,
+	.char_playerkey = 0xB18u,
+	.char_teamid = 0xB78u,
+	.char_bisai = 0xB94u,
+	.char_health = 0x1060u,
+	.char_bdead = 0x10E0u,
+};
+
+#define R_GUOBJECTARRAY        ((u64)kdx_ofs.r_guobjects)
+#define R_GNAMES               ((u64)kdx_ofs.r_gnames)
+#define FUOBJECT_ITEMS_OFF     (kdx_ofs.fuobject_items)
+#define FUOBJECT_NUM_OFF       (kdx_ofs.fuobject_num)
+#define UOBJ_CLASS_PRIVATE     (kdx_ofs.uobj_class_private)
+#define UOBJ_FNAME_INDEX       (kdx_ofs.uobj_fname_index)
+#define FNAME_BLOCK_SHIFT      (kdx_ofs.fname_block_shift)
+#define FNAME_ENTRY_STRING     (kdx_ofs.fname_entry_string)
+#define WORLD_PERSISTENT_LEVEL (kdx_ofs.world_persistent_level)
+#define WORLD_GAMESTATE        (kdx_ofs.world_gamestate)
+#define LEVEL_AACTORS          (kdx_ofs.level_aactors)
+#define LEVEL_AACTORS_NUM      (kdx_ofs.level_aactors_num)
+#define ACTOR_ROOT_COMPONENT   (kdx_ofs.actor_root_component)
+#define SCENECOMP_WORLD_TRANSL (kdx_ofs.scenecomp_world_transl)
+#define PC_ACKNOWLEDGED_PAWN   (kdx_ofs.pc_acknowledged_pawn)
+#define PC_CAMERA_MANAGER      (kdx_ofs.pc_camera_manager)
+#define PCM_CACHE_POV_LOC      (kdx_ofs.pcm_pov_loc)
+#define PCM_CACHE_POV_ROT      (kdx_ofs.pcm_pov_rot)
+#define PCM_CACHE_POV_FOV      (kdx_ofs.pcm_pov_fov)
+#define PCM_CACHE_POV_ASPECT   (kdx_ofs.pcm_pov_aspect)
+#define CHAR_PLAYERNAME        (kdx_ofs.char_playername)
+#define CHAR_PLAYERKEY         (kdx_ofs.char_playerkey)
+#define CHAR_TEAMID            (kdx_ofs.char_teamid)
+#define CHAR_BISAI             (kdx_ofs.char_bisai)
+#define CHAR_HEALTH            (kdx_ofs.char_health)
+#define CHAR_BDEAD             (kdx_ofs.char_bdead)
+#define FUOBJECT_ITEM_SIZE     0x18
+
+#define KDX_DEV_NAME   "nvmem"
+#define KDX_BATCH      256
+#define KDX_CCACHE_SZ  1024
+#define KDX_MAX_ACTORS 8192
+
+struct kdx_item { __u64 obj; __u64 a; __u64 b; };
+
+static DEFINE_MUTEX(kdx_lock);
+static u32 kdx_pid;
+static u64 kdx_base;
+static u64 kdx_gnames;
+static u64 kdx_world;
+static u64 kdx_pl;
+static u64 kdx_gs;
+static s32 kdx_lteam = -1;
+
+struct kdx_ccent { u64 cls; char name[48]; };
+static struct kdx_ccent kdx_ccache[KDX_CCACHE_SZ];
+
+
+/* ------------------------------ primitives ------------------------------- */
+static struct task_struct *kdx_get_task(u32 pid)
+{
+	struct task_struct *t;
+
+	rcu_read_lock();
+	t = pid_task(find_vpid(pid), PIDTYPE_PID);
+	if (t)
+		get_task_struct(t);
+	rcu_read_unlock();
+	return t;
+}
+
+static int kdx_r(struct task_struct *t, u64 addr, void *buf, size_t n)
+{
+	int r;
+
+	if (!addr)
+		return -EIO;
+	r = access_process_vm(t, (unsigned long)addr, buf, (int)n, FOLL_FORCE);
+	return r == (int)n ? 0 : -EIO;
+}
+
+static int kdx_u64(struct task_struct *t, u64 addr, u64 *v)
+{
+	return kdx_r(t, addr, v, 8);
+}
+
+static int kdx_u32(struct task_struct *t, u64 addr, u32 *v)
+{
+	return kdx_r(t, addr, v, 4);
+}
+
+static int kdx_s32(struct task_struct *t, u64 addr, s32 *v)
+{
+	return kdx_r(t, addr, v, 4);
+}
+
+static int kdx_u8(struct task_struct *t, u64 addr, u8 *v)
+{
+	return kdx_r(t, addr, v, 1);
+}
+
+static int kdx_f32(struct task_struct *t, u64 addr, float *v)
+{
+	u32 bits;
+	int r = kdx_r(t, addr, &bits, 4);
+
+	if (!r)
+		memcpy(v, &bits, 4);
+	return r;
+}
+
+/* IEEE-754 bit comparisons keep floating-point instructions and compiler-rt
+ * helpers out of arm64 kernel code compiled with -mgeneral-regs-only.
+ * Positive finite floats have the same ordering as their unsigned bit values.
+ */
+static bool kdx_camera_valid_bits(const u32 loc[3], u32 fov)
+{
+	u32 x = loc[0] & 0x7fffffffU;
+	u32 y = loc[1] & 0x7fffffffU;
+	u32 z = loc[2] & 0x7fffffffU;
+
+	return fov > 0x41200000U && fov < 0x432a0000U && /* 10 < fov < 170 */
+	       x < 0x7f800000U && y < 0x7f800000U && z < 0x7f800000U &&
+	       (x > 0x3f800000U || y > 0x3f800000U || z > 0x3f800000U);
+}
+
+static inline bool kdx_ptr(u64 v)
+{
+	return v >= 0x1000000000ULL && v < 0x800000000000ULL;
+}
+
+/* ---------------------------- FName resolution --------------------------- */
+static int kdx_fname(struct task_struct *t, u32 idx, char *out, int outsz)
+{
+	u32 blk = idx >> FNAME_BLOCK_SHIFT;
+	u32 off = idx & ((1u << FNAME_BLOCK_SHIFT) - 1u);
+	u64 chunk = 0, ent = 0;
+	char tmp[64];
+	int r;
+
+	if (!kdx_ptr(kdx_gnames))
+		return -EIO;
+	r = kdx_u64(t, kdx_gnames + (u64)blk * 8, &chunk);
+	if (r || !kdx_ptr(chunk))
+		return -EIO;
+	r = kdx_u64(t, chunk + (u64)off * 8, &ent);
+	if (r || !kdx_ptr(ent))
+		return -EIO;
+	r = kdx_r(t, ent + FNAME_ENTRY_STRING, tmp, sizeof(tmp) - 1);
+	if (r)
+		return r;
+	tmp[sizeof(tmp) - 1] = 0;
+	strscpy(out, tmp, outsz);
+	return 0;
+}
+
+static void kdx_ccache_clear(void)
+{
+	memset(kdx_ccache, 0, sizeof(kdx_ccache));
+}
+
+static int kdx_class_name(struct task_struct *t, u64 obj, char *out, int outsz)
+{
+	u64 cls = 0;
+	u32 idx = 0, h;
+	char tmp[48];
+	int r;
+
+	if (kdx_u64(t, obj + UOBJ_CLASS_PRIVATE, &cls) || !kdx_ptr(cls))
+		return -EIO;
+	h = (u32)(((cls >> 4) ^ (cls >> 13)) & (KDX_CCACHE_SZ - 1));
+	if (kdx_ccache[h].cls == cls && kdx_ccache[h].name[0]) {
+		strscpy(out, kdx_ccache[h].name, outsz);
+		return 0;
+	}
+	if (kdx_u32(t, cls + UOBJ_FNAME_INDEX, &idx))
+		return -EIO;
+	r = kdx_fname(t, idx, tmp, sizeof(tmp));
+	if (r)
+		return r;
+	kdx_ccache[h].cls = cls;
+	strscpy(kdx_ccache[h].name, tmp, sizeof(kdx_ccache[h].name));
+	strscpy(out, tmp, outsz);
+	return 0;
+}
+
+/* UTF-16LE FString -> UTF-8 (BMP only; unpaired surrogates -> '?') */
+static void kdx_fstring(struct task_struct *t, u64 fstr, char *out, int outsz)
+{
+	u64 p = 0;
+	s32 num = 0;
+	u32 unum = 0;
+	u16 w[32];
+	int n, i, o = 0;
+
+	if (outsz <= 0)
+		return;
+	out[0] = 0;
+	if (kdx_u64(t, fstr, &p) || kdx_u32(t, fstr + 8, &unum))
+		return;
+	num = (s32)unum;
+	if (!kdx_ptr(p) || num <= 0)
+		return;
+	n = num - 1;
+	if (n > 30)
+		n = 30;
+	if (n > (int)(sizeof(w) / sizeof(w[0])))
+		n = sizeof(w) / sizeof(w[0]);
+	if (kdx_r(t, p, w, (size_t)n * 2))
+		return;
+	for (i = 0; i < n && o < outsz - 4; i++) {
+		u16 c = w[i];
+
+		if (c == 0)
+			break;
+		if (c < 0x80) {
+			out[o++] = (char)c;
+		} else if (c < 0x800) {
+			out[o++] = (char)(0xC0 | (c >> 6));
+			out[o++] = (char)(0x80 | (c & 0x3F));
+		} else if (c >= 0xD800 && c <= 0xDFFF) {
+			out[o++] = '?';
+		} else {
+			out[o++] = (char)(0xE0 | (c >> 12));
+			out[o++] = (char)(0x80 | ((c >> 6) & 0x3F));
+			out[o++] = (char)(0x80 | (c & 0x3F));
+		}
+	}
+	out[o] = 0;
+}
+
+static bool kdx_is_player_pawn(const char *cn)
+{
+	if (!cn || !cn[0])
+		return false;
+	return strstr(cn, "PlayerPawn") || strstr(cn, "PlayerCharacter") ||
+	       strstr(cn, "STExtraPlayerCharacter") ||
+	       strstr(cn, "STExtraBaseCharacter");
+}
+
+static bool kdx_is_player_controller(const char *cn)
+{
+	/* BP_PlayerController_CG039_C, STExtraPlayerController, ... */
+	return cn && strstr(cn, "PlayerController") && !strstr(cn, "Lobby");
+}
+
+/* --------------------------- discovery / polling ------------------------- */
+static void kdx_find_controller(struct task_struct *t, u64 actors, u32 an,
+			       u64 *ctrl, u64 *pawn, u64 *pcm)
+{
+	u32 k;
+	char cn[48];
+
+	*ctrl = *pawn = *pcm = 0;
+	if (!kdx_ptr(actors) || !an || an > KDX_MAX_ACTORS)
+		return;
+	for (k = 0; k < an; k++) {
+		u64 a = 0, c = 0, p = 0;
+
+		if (kdx_u64(t, actors + (u64)k * 8, &a) || !kdx_ptr(a))
+			continue;
+		if (kdx_class_name(t, a, cn, sizeof(cn)))
+			continue;
+		if (!kdx_is_player_controller(cn))
+			continue;
+		if (kdx_u64(t, a + PC_CAMERA_MANAGER, &c) || !kdx_ptr(c))
+			continue;
+		kdx_u64(t, a + PC_ACKNOWLEDGED_PAWN, &p);
+		*ctrl = a;
+		*pawn = p;
+		*pcm = c;
+		if (kdx_ptr(p))
+			break;
+	}
+}
+
+static int kdx_discover(struct task_struct *t, u64 base, struct kdx_world *w)
+{
+	u64 gu = base + R_GUOBJECTARRAY;
+	u64 items = 0, gnames = 0;
+	u32 n = 0, i;
+	struct kdx_item *batch;
+	u64 world = 0, pl = 0, gs = 0, actors = 0;
+	u32 an = 0;
+
+	memset(w, 0, sizeof(*w));
+
+	if (kdx_u64(t, base + R_GNAMES, &gnames) || !kdx_ptr(gnames))
+		return -EIO;
+	kdx_gnames = gnames;
+	kdx_ccache_clear();
+
+	if (kdx_u64(t, gu + FUOBJECT_ITEMS_OFF, &items) || !kdx_ptr(items))
+		return -EIO;
+	if (kdx_u32(t, gu + FUOBJECT_NUM_OFF, &n) || !n || n > 2000000)
+		return -EIO;
+
+	batch = kmalloc_array(KDX_BATCH, sizeof(*batch), GFP_KERNEL);
+	if (!batch)
+		return -ENOMEM;
+
+	for (i = 0; i < n && !world; ) {
+		u32 cnt = min_t(u32, KDX_BATCH, n - i), j;
+		char cn[48];
+
+		if (kdx_r(t, items + (u64)i * FUOBJECT_ITEM_SIZE, batch,
+			 cnt * sizeof(*batch)))
+			break;
+		for (j = 0; j < cnt; j++) {
+			u64 o = batch[j].obj, p = 0, g = 0;
+
+			if (!kdx_ptr(o))
+				continue;
+			if (kdx_class_name(t, o, cn, sizeof(cn)))
+				continue;
+			if (strcmp(cn, "World") != 0)
+				continue;
+			if (kdx_u64(t, o + WORLD_PERSISTENT_LEVEL, &p) ||
+			    kdx_u64(t, o + WORLD_GAMESTATE, &g))
+				continue;
+			if (kdx_ptr(p) && kdx_ptr(g)) {
+				world = o;
+				pl = p;
+				gs = g;
+				break;
+			}
+		}
+		i += cnt;
+		cond_resched();
+	}
+	kfree(batch);
+	if (!world)
+		return -ENOENT;
+
+	if (kdx_u64(t, pl + LEVEL_AACTORS, &actors) || !kdx_ptr(actors))
+		an = 0;
+	else
+		kdx_u32(t, pl + LEVEL_AACTORS_NUM, &an);
+
+	kdx_world = world;
+	kdx_pl = pl;
+	kdx_gs = gs;
+
+	w->world = world;
+	w->persistent_level = pl;
+	w->gamestate = gs;
+	w->num_actors = an;
+	w->status = 0;
+
+	{
+		u64 ctrl = 0, pawn = 0, pcm = 0;
+		s32 team = -1;
+
+		kdx_find_controller(t, actors, an, &ctrl, &pawn, &pcm);
+		if (kdx_ptr(pawn))
+			kdx_s32(t, pawn + CHAR_TEAMID, &team);
+		w->controller = ctrl;
+		w->local_pawn = pawn;
+		w->local_team = team;
+		kdx_lteam = team;
+	}
+	return 0;
+}
+
+static int kdx_fill_frame(struct task_struct *t, struct kdx_frame *fr)
+{
+	u64 actors = 0, ctrl = 0, pawn = 0, pcm = 0;
+	u32 an = 0, k;
+	char cn[48];
+
+	if (!kdx_pl)
+		return -ENOENT;
+	if (kdx_u64(t, kdx_pl + LEVEL_AACTORS, &actors) || !kdx_ptr(actors))
+		return -ENOENT;
+	if (kdx_u32(t, kdx_pl + LEVEL_AACTORS_NUM, &an) || !an || an > KDX_MAX_ACTORS)
+		return -ENOENT;
+
+	kdx_find_controller(t, actors, an, &ctrl, &pawn, &pcm);
+	if (kdx_ptr(pawn)) {
+		s32 team = -1;
+
+		if (!kdx_s32(t, pawn + CHAR_TEAMID, &team))
+			kdx_lteam = team;
+	} else {
+		kdx_lteam = -1;
+	}
+
+	/* camera POV (verified live: FOV 80.0, rot yaw -90, loc behind pawn) */
+	if (kdx_ptr(pcm)) {
+		u32 loc[3] = {0}, rot[3] = {0}, fov = 0, aspect = 0;
+		u32 ok = 0;
+
+		if (!kdx_r(t, pcm + PCM_CACHE_POV_LOC, loc, sizeof(loc)) &&
+		    !kdx_r(t, pcm + PCM_CACHE_POV_ROT, rot, sizeof(rot)) &&
+		    !kdx_u32(t, pcm + PCM_CACHE_POV_FOV, &fov) &&
+		    !kdx_u32(t, pcm + PCM_CACHE_POV_ASPECT, &aspect)) {
+			memcpy(fr->cam.loc, loc, sizeof(loc));
+			memcpy(fr->cam.rot, rot, sizeof(rot));
+			memcpy(&fr->cam.fov, &fov, sizeof(fov));
+			memcpy(&fr->cam.aspect, &aspect, sizeof(aspect));
+			if (kdx_camera_valid_bits(loc, fov))
+				ok = 1;
+		}
+		fr->cam.valid = ok;
+	} else {
+		fr->cam.valid = 0;
+	}
+
+	/* iterate actors, collect live player pawns */
+	for (k = 0; k < an && fr->count < KDX_MAX_ENT; k++) {
+		u64 a = 0, root = 0;
+		struct kdx_ent *e;
+		u32 key = 0, ev = 0;
+		s32 team = 0;
+		float hp = 0, pos[3] = {0};
+		u8 ai = 0, dead = 0;
+
+		if (kdx_u64(t, actors + (u64)k * 8, &a) || !kdx_ptr(a))
+			continue;
+		if (a == pawn)
+			continue;
+		if (kdx_class_name(t, a, cn, sizeof(cn)))
+			continue;
+		if (!kdx_is_player_pawn(cn))
+			continue;
+
+		if (kdx_u64(t, a + ACTOR_ROOT_COMPONENT, &root) || !kdx_ptr(root))
+			continue;
+		if (kdx_r(t, root + SCENECOMP_WORLD_TRANSL, pos, sizeof(pos)))
+			continue;
+
+		kdx_u32(t, a + CHAR_PLAYERKEY, &key);
+		kdx_s32(t, a + CHAR_TEAMID, &team);
+		kdx_f32(t, a + CHAR_HEALTH, &hp);
+		kdx_u8(t, a + CHAR_BISAI, &ai);
+		kdx_u8(t, a + CHAR_BDEAD, &dead);
+
+		if (ai & 1)
+			ev |= KDX_FLAG_AI;
+		if (dead & 1)
+			ev |= KDX_FLAG_DEAD;
+		if (kdx_lteam >= 0 && team == kdx_lteam)
+			ev |= KDX_FLAG_LOCAL;
+
+		e = &fr->ent[fr->count];
+		e->actor = a;
+		e->player_key = key;
+		e->team = team;
+		e->x = pos[0];
+		e->y = pos[1];
+		e->z = pos[2];
+		e->hp = hp;
+		e->flags = ev;
+		kdx_fstring(t, a + CHAR_PLAYERNAME, e->name, sizeof(e->name));
+		fr->count++;
+	}
+	return 0;
+}
+
+/* --------------------------------- ioctl --------------------------------- */
+static long kdx_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
+{
+	void __user *u = (void __user *)arg;
+	long ret = 0;
+
+	switch (cmd) {
+	case KDX_SET_TARGET: {
+		struct kdx_target tg;
+		struct task_struct *t;
+
+		if (copy_from_user(&tg, u, sizeof(tg)))
+			return -EFAULT;
+		if (!tg.pid || !tg.base || (tg.base & 0xfff) || !kdx_ptr(tg.base))
+			return -EINVAL;
+		t = kdx_get_task(tg.pid);
+		if (!t)
+			return -ESRCH;
+		mutex_lock(&kdx_lock);
+		kdx_ccache_clear();
+		kdx_pid = tg.pid;
+		kdx_base = tg.base;
+		kdx_gnames = 0;
+		kdx_world = kdx_pl = kdx_gs = 0;
+		kdx_lteam = -1;
+		ret = kdx_u64(t, kdx_base + R_GNAMES, &kdx_gnames);
+		if (!ret && !kdx_ptr(kdx_gnames))
+			ret = -EIO;
+		mutex_unlock(&kdx_lock);
+		put_task_struct(t);
+		return ret;
+	}
+	case KDX_SET_OFFSETS: {
+		struct kdx_offsets o;
+
+		if (copy_from_user(&o, u, sizeof(o)))
+			return -EFAULT;
+		if (!o.r_guobjects || !o.r_gnames ||
+		    o.fname_block_shift < 8 || o.fname_block_shift > 20)
+			return -EINVAL;
+		mutex_lock(&kdx_lock);
+		kdx_ofs = o;
+		kdx_ccache_clear();
+		kdx_gnames = 0;
+		kdx_world = kdx_pl = kdx_gs = 0;
+		kdx_lteam = -1;
+		mutex_unlock(&kdx_lock);
+		return 0;
+	}
+	case KDX_RESET:
+		mutex_lock(&kdx_lock);
+		kdx_pid = 0;
+		kdx_base = 0;
+		kdx_gnames = 0;
+		kdx_world = kdx_pl = kdx_gs = 0;
+		kdx_lteam = -1;
+		kdx_ccache_clear();
+		mutex_unlock(&kdx_lock);
+		return 0;
+	case KDX_DISCOVER: {
+		struct kdx_world w;
+		struct task_struct *t;
+
+		memset(&w, 0, sizeof(w));
+		mutex_lock(&kdx_lock);
+		if (!kdx_pid) {
+			w.status = -ENOENT;
+			ret = -ENOENT;
+		} else {
+			t = kdx_get_task(kdx_pid);
+			if (!t) {
+				w.status = -ESRCH;
+				ret = -ESRCH;
+			} else {
+				ret = kdx_discover(t, kdx_base, &w);
+				put_task_struct(t);
+				if (ret && !w.status)
+					w.status = ret;
+			}
+		}
+		mutex_unlock(&kdx_lock);
+		if (copy_to_user(u, &w, sizeof(w)) && !ret)
+			ret = -EFAULT;
+		return ret;
+	}
+	case KDX_POLL: {
+		struct kdx_frame *fr;
+		struct task_struct *t;
+
+		fr = kzalloc(sizeof(*fr), GFP_KERNEL);
+		if (!fr)
+			return -ENOMEM;
+		mutex_lock(&kdx_lock);
+		if (!kdx_pid || !kdx_world) {
+			ret = -ENOENT;
+		} else {
+			t = kdx_get_task(kdx_pid);
+			if (!t) {
+				ret = -ESRCH;
+			} else {
+				ret = kdx_fill_frame(t, fr);
+				put_task_struct(t);
+			}
+		}
+		mutex_unlock(&kdx_lock);
+		if (!ret && copy_to_user(u, fr, sizeof(*fr)))
+			ret = -EFAULT;
+		kfree(fr);
+		return ret;
+	}
+	default:
+		return -ENOTTY;
+	}
+}
+
+static const struct file_operations kdx_fops = {
+	.owner = THIS_MODULE,
+	.unlocked_ioctl = kdx_ioctl,
+#ifdef CONFIG_COMPAT
+	.compat_ioctl = kdx_ioctl,
+#endif
+};
+
+static unsigned int kdx_major;
+
+static int __init kdx_init(void)
+{
+	int ret = register_chrdev(0, KDX_DEV_NAME, &kdx_fops);
+
+	if (ret < 0)
+		return ret;
+	kdx_major = (unsigned int)ret;
+	return 0;
+}
+
+static void __exit kdx_exit(void)
+{
+	unregister_chrdev(kdx_major, KDX_DEV_NAME);
+}
+
+late_initcall(kdx_init);
+module_exit(kdx_exit);
+
+MODULE_LICENSE("GPL");
