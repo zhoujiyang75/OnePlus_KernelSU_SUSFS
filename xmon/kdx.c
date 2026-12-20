@@ -32,6 +32,8 @@
 #include <linux/sched/signal.h>
 #include <linux/dcache.h>
 #include <linux/namei.h>
+#include <linux/jiffies.h>
+#include <linux/uidgid.h>
 
 #include "kdx.h"
 
@@ -557,8 +559,10 @@ static void kdx_autodetect_locked(void)
 		pid = task_pid_nr(cand);
 		mm = get_task_mm(cand);
 		if (mm) {
+			VMA_ITERATOR(vmi, mm, 0);
+
 			mmap_read_lock(mm);
-			for (vma = mm->mmap; vma; vma = vma->vm_next) {
+			for_each_vma(vmi, vma) {
 				const char *name;
 
 				if (!vma->vm_file || !(vma->vm_flags & VM_EXEC) ||
