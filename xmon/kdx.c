@@ -849,7 +849,7 @@ static int kdx_build_name_map(struct task_struct *t, u64 info, u32 cnt, u8 *map)
 	map[6] = (u8)(headtop >= 0 ? headtop : head);
 	for (i = 0; i < 2; i++) {
 		u32 b = 7 + i * 5;
-		u32 l = 17 + i * 8;
+		u32 l = 17 + i * 4;
 		int c = clav[i] >= 0 ? clav[i] : (upper[i] >= 0 ? upper[i] : hand[i]);
 		int u = upper[i] >= 0 ? upper[i] : (hand[i] >= 0 ? hand[i] : c);
 		int f = fore[i] >= 0 ? fore[i] : (hand[i] >= 0 ? hand[i] : u);
