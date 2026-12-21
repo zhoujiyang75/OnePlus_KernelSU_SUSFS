@@ -521,6 +521,140 @@ static int kdx_fill_frame(struct task_struct *t, struct kdx_frame *fr)
 	return 0;
 }
 
+/* ---------------------- world hazards / ground loot ---------------------- */
+
+static bool kdx_icontains(const char *s, const char *needle)
+{
+	size_t n;
+
+	if (!s || !needle)
+		return false;
+	n = strlen(needle);
+	if (!n)
+		return true;
+	for (; *s; s++) {
+		size_t i;
+
+		for (i = 0; i < n; i++) {
+			char a = s[i], b = needle[i];
+
+			if (!a)
+				return false;
+			if (a >= 'A' && a <= 'Z')
+				a = (char)(a - 'A' + 'a');
+			if (b >= 'A' && b <= 'Z')
+				b = (char)(b - 'A' + 'a');
+			if (a != b)
+				break;
+		}
+		if (i == n)
+			return true;
+	}
+	return false;
+}
+
+static int kdx_hazard_kind(const char *cn)
+{
+	if (!kdx_icontains(cn, "grenade") && !kdx_icontains(cn, "projectile") &&
+	    !kdx_icontains(cn, "throw") && !kdx_icontains(cn, "molotov") &&
+	    !kdx_icontains(cn, "flashbang") && !kdx_icontains(cn, "frag") &&
+	    !kdx_icontains(cn, "bomb"))
+		return -1;
+	if (kdx_icontains(cn, "smoke"))
+		return 1;
+	if (kdx_icontains(cn, "molotov") || kdx_icontains(cn, "incendiary") ||
+	    kdx_icontains(cn, "fire"))
+		return 2;
+	if (kdx_icontains(cn, "flash"))
+		return 3;
+	if (kdx_icontains(cn, "grenade") || kdx_icontains(cn, "frag") ||
+	    kdx_icontains(cn, "projectile") || kdx_icontains(cn, "throw"))
+		return 0;
+	return 4;
+}
+
+static int kdx_loot_kind(const char *cn)
+{
+	if (kdx_icontains(cn, "weapon") || kdx_icontains(cn, "rifle") ||
+	    kdx_icontains(cn, "pistol") || kdx_icontains(cn, "shotgun") ||
+	    kdx_icontains(cn, "sniper") || kdx_icontains(cn, "gun"))
+		return 1;
+	if (kdx_icontains(cn, "ammo") || kdx_icontains(cn, "bullet"))
+		return 2;
+	if (kdx_icontains(cn, "armor") || kdx_icontains(cn, "helmet") ||
+	    kdx_icontains(cn, "vest") || kdx_icontains(cn, "backpack"))
+		return 3;
+	if (kdx_icontains(cn, "med") || kdx_icontains(cn, "firstaid") ||
+	    kdx_icontains(cn, "pain") || kdx_icontains(cn, "energy") ||
+	    kdx_icontains(cn, "heal") || kdx_icontains(cn, "drug") ||
+	    kdx_icontains(cn, "boost") || kdx_icontains(cn, "adrenaline"))
+		return 4;
+	if (kdx_icontains(cn, "pickup") || kdx_icontains(cn, "item") ||
+	    kdx_icontains(cn, "loot") || kdx_icontains(cn, "crate") ||
+	    kdx_icontains(cn, "box") || kdx_icontains(cn, "attachment") ||
+	    kdx_icontains(cn, "scope") || kdx_icontains(cn, "magazine") ||
+	    kdx_icontains(cn, "muzzle") || kdx_icontains(cn, "grip") ||
+	    kdx_icontains(cn, "stock"))
+		return 0;
+	return -1;
+}
+
+static int kdx_scan_ext(struct task_struct *t, struct kdx_ext *ex)
+{
+	u64 actors = 0;
+	u32 an = 0, k;
+	char cn[48];
+
+	memset(ex, 0, sizeof(*ex));
+	if (!kdx_pl)
+		return -ENOENT;
+	if (kdx_u64(t, kdx_pl + LEVEL_AACTORS, &actors) || !kdx_ptr(actors))
+		return -ENOENT;
+	if (kdx_u32(t, kdx_pl + LEVEL_AACTORS_NUM, &an) || !an || an > KDX_MAX_ACTORS)
+		return -ENOENT;
+
+	for (k = 0; k < an; k++) {
+		u64 a = 0, root = 0;
+		float pos[3];
+		int hk, lk;
+
+		if (kdx_u64(t, actors + (u64)k * 8, &a) || !kdx_ptr(a))
+			continue;
+		if (kdx_class_name(t, a, cn, sizeof(cn)))
+			continue;
+		if (kdx_is_player_pawn(cn))
+			continue;
+		hk = kdx_hazard_kind(cn);
+		lk = hk >= 0 ? -1 : kdx_loot_kind(cn);
+		if (hk < 0 && lk < 0)
+			continue;
+		if (kdx_u64(t, a + ACTOR_ROOT_COMPONENT, &root) || !kdx_ptr(root))
+			continue;
+		if (kdx_r(t, root + SCENECOMP_WORLD_TRANSL, pos, sizeof(pos)))
+			continue;
+		if (hk >= 0) {
+			struct kdx_haz *h;
+
+			if (ex->haz_count >= KDX_MAX_HAZ)
+				continue;
+			h = &ex->haz[ex->haz_count++];
+			h->x = pos[0]; h->y = pos[1]; h->z = pos[2];
+			h->kind = (u32)hk;
+			strscpy(h->name, cn, sizeof(h->name));
+		} else {
+			struct kdx_loot *l;
+
+			if (ex->loot_count >= KDX_MAX_LOOT)
+				continue;
+			l = &ex->loot[ex->loot_count++];
+			l->x = pos[0]; l->y = pos[1]; l->z = pos[2];
+			l->kind = (u32)lk;
+			strscpy(l->name, cn, sizeof(l->name));
+		}
+	}
+	return 0;
+}
+
 /* -------------------- autonomous target / device node -------------------- */
 
 /*
@@ -717,6 +851,31 @@ static long kdx_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		if (!ret && copy_to_user(u, fr, sizeof(*fr)))
 			ret = -EFAULT;
 		kfree(fr);
+		return ret;
+	}
+	case KDX_SCAN_EXT: {
+		struct kdx_ext *ex;
+		struct task_struct *t;
+
+		ex = kzalloc(sizeof(*ex), GFP_KERNEL);
+		if (!ex)
+			return -ENOMEM;
+		mutex_lock(&kdx_lock);
+		if (!kdx_pid || !kdx_world) {
+			ret = -ENOENT;
+		} else {
+			t = kdx_get_task(kdx_pid);
+			if (!t) {
+				ret = -ESRCH;
+			} else {
+				ret = kdx_scan_ext(t, ex);
+				put_task_struct(t);
+			}
+		}
+		mutex_unlock(&kdx_lock);
+		if (!ret && copy_to_user(u, ex, sizeof(*ex)))
+			ret = -EFAULT;
+		kfree(ex);
 		return ret;
 	}
 	default:

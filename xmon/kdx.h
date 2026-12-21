@@ -7,6 +7,9 @@
 
 #define KDX_MAX_ENT      128
 #define KDX_NAME_LEN     48
+#define KDX_MAX_HAZ      24
+#define KDX_MAX_LOOT     64
+#define KDX_EXT_NAME_LEN 32
 
 #define KDX_FLAG_AI      0x01u
 #define KDX_FLAG_DEAD    0x02u
@@ -86,11 +89,33 @@ struct kdx_offsets {
     __u32 char_bdead;
 };
 
+/* Additional world objects collected by KDX_SCAN_EXT.  Coordinates are UE4
+ * world centimetres; the client projects them with the camera from KDX_POLL. */
+struct kdx_haz {
+    float x, y, z;
+    __u32 kind;                 /* 0 frag, 1 smoke, 2 fire, 3 flash, 4 other */
+    char name[KDX_EXT_NAME_LEN];
+};
+
+struct kdx_loot {
+    float x, y, z;
+    __u32 kind;                 /* 0 generic, 1 weapon, 2 ammo, 3 armour, 4 medical, 5 throwable */
+    char name[KDX_EXT_NAME_LEN];
+};
+
+struct kdx_ext {
+    __u32 haz_count;
+    __u32 loot_count;
+    struct kdx_haz haz[KDX_MAX_HAZ];
+    struct kdx_loot loot[KDX_MAX_LOOT];
+};
+
 #define KDX_IOC_MAGIC    0x9d
 #define KDX_SET_TARGET   _IOW(KDX_IOC_MAGIC, 1, struct kdx_target)
 #define KDX_DISCOVER     _IOR(KDX_IOC_MAGIC, 2, struct kdx_world)
 #define KDX_POLL         _IOR(KDX_IOC_MAGIC, 3, struct kdx_frame)
 #define KDX_SET_OFFSETS  _IOW(KDX_IOC_MAGIC, 6, struct kdx_offsets)
 #define KDX_RESET        _IO(KDX_IOC_MAGIC, 5)
+#define KDX_SCAN_EXT     _IOR(KDX_IOC_MAGIC, 7, struct kdx_ext)
 
 #endif /* KDX_DIAG_UAPI_H */
