@@ -794,8 +794,9 @@ static int kdx_build_name_map(struct task_struct *t, u64 info, u32 cnt, u8 *map)
 			continue;
 
 		if (kdx_icontains(nm, "Pelvis")) { if (pelvis < 0) pelvis = (int)i; continue; }
-		if (kdx_icontains(nm, "Spine2")) { spine2 = (int)i; continue; }
-		if (kdx_icontains(nm, "Spine1")) { spine1 = (int)i; continue; }
+		if (kdx_icontains(nm, "Spine_03") || kdx_icontains(nm, "Spine3")) { spine2 = (int)i; continue; }
+		if (kdx_icontains(nm, "Spine_02") || kdx_icontains(nm, "Spine2")) { spine1 = (int)i; continue; }
+		if (kdx_icontains(nm, "Spine_01") || kdx_icontains(nm, "Spine1")) { spine = (int)i; continue; }
 		if (kdx_icontains(nm, "Spine")) { if (spine < 0) spine = (int)i; continue; }
 		if (kdx_icontains(nm, "Neck")) { if (neck < 0) neck = (int)i; continue; }
 		if (kdx_icontains(nm, "HeadNub")) { headtop = (int)i; continue; }
@@ -804,22 +805,32 @@ static int kdx_build_name_map(struct task_struct *t, u64 info, u32 cnt, u8 *map)
 		twist = kdx_icontains(nm, "Twist") || kdx_icontains(nm, "Roll");
 		if (twist)
 			continue;
-		if (kdx_icontains(nm, "-L-") || kdx_icontains(nm, "Left") || kdx_icontains(nm, "_L_"))
-			side = 0;
-		else if (kdx_icontains(nm, "-R-") || kdx_icontains(nm, "Right") || kdx_icontains(nm, "_R_"))
-			side = 1;
-		else
-			continue;
+		{
+			size_t nl = strlen(nm);
+			char tail = nl ? nm[nl - 1] : 0;
+
+			if (kdx_icontains(nm, "-L-") || kdx_icontains(nm, "Left") ||
+			    kdx_icontains(nm, "_L_") || (nl >= 2 && nm[nl - 2] == '_' &&
+			    (tail == 'l' || tail == 'L')))
+				side = 0;
+			else if (kdx_icontains(nm, "-R-") || kdx_icontains(nm, "Right") ||
+				 kdx_icontains(nm, "_R_") || (nl >= 2 && nm[nl - 2] == '_' &&
+				 (tail == 'r' || tail == 'R')))
+				side = 1;
+			else
+				continue;
+		}
 
 		if (kdx_icontains(nm, "Clavicle")) { if (clav[side] < 0) clav[side] = (int)i; }
 		else if (kdx_icontains(nm, "UpperArm")) { if (upper[side] < 0) upper[side] = (int)i; }
 		else if (kdx_icontains(nm, "Forearm") || kdx_icontains(nm, "LowerArm")) { if (fore[side] < 0) fore[side] = (int)i; }
 		else if (kdx_icontains(nm, "Hand")) { if (hand[side] < 0) hand[side] = (int)i; }
-		else if (kdx_icontains(nm, "Finger")) { if (finger[side] < 0) finger[side] = (int)i; }
+		else if (kdx_icontains(nm, "Finger") || kdx_icontains(nm, "Index") ||
+			 kdx_icontains(nm, "Thumb")) { if (finger[side] < 0) finger[side] = (int)i; }
 		else if (kdx_icontains(nm, "Thigh")) { if (thigh[side] < 0) thigh[side] = (int)i; }
 		else if (kdx_icontains(nm, "Calf") || kdx_icontains(nm, "LowerLeg")) { if (calf[side] < 0) calf[side] = (int)i; }
 		else if (kdx_icontains(nm, "Foot")) { if (foot[side] < 0) foot[side] = (int)i; }
-		else if (kdx_icontains(nm, "Toe")) { if (toe[side] < 0) toe[side] = (int)i; }
+		else if (kdx_icontains(nm, "Toe") || kdx_icontains(nm, "Ball")) { if (toe[side] < 0) toe[side] = (int)i; }
 	}
 
 	if (pelvis < 0 || spine < 0 || neck < 0 || head < 0)
