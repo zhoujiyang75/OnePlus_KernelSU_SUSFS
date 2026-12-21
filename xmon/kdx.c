@@ -723,6 +723,39 @@ static u32 kdx_positive_fbits(const u8 *buf, u32 stride, u32 idx)
 	return v;
 }
 
+static void kdx_pick_top2(const u8 *buf, u32 stride, u32 cnt,
+			  const u8 *cand, u32 n, u8 *head, u8 *top)
+{
+	u32 best = 0, second = 0;
+	int bi = -1, si = -1;
+	u32 i;
+
+	for (i = 0; i < n; i++) {
+		u32 idx = cand[i];
+		u32 v;
+
+		if (idx >= cnt)
+			continue;
+		v = kdx_positive_fbits(buf, stride, idx);
+		if (v > best) {
+			second = best;
+			si = bi;
+			best = v;
+			bi = (int)idx;
+		} else if (v > second) {
+			second = v;
+			si = (int)idx;
+		}
+	}
+	if (bi < 0) {
+		*head = 5;
+		*top = 6;
+		return;
+	}
+	*top = (u8)bi;
+	*head = (si >= 0) ? (u8)si : (u8)bi;
+}
+
 static int kdx_scan_bones(struct task_struct *t, struct kdx_bone_frame *bf)
 {
 	u64 actors = 0;
@@ -766,46 +799,38 @@ static int kdx_scan_bones(struct task_struct *t, struct kdx_bone_frame *bf)
 			continue;
 		if (kdx_u32(t, mesh + MESH_BONE_ARRAY + 8, &cnt) || cnt < 20 || cnt > 256)
 			continue;
-		if (cnt == 70) {
-			const u8 *b4 = buf + 4 * stride + MESH_BONE_TRANS;
-			const u8 *b5 = buf + 5 * stride + MESH_BONE_TRANS;
-
-			if (memcmp(b4, b5, 12) == 0) {
-				memcpy(map, kdx_bone_map70b, sizeof(map));
-				u32 z29 = kdx_positive_fbits(buf, stride, 29);
-				u32 z30 = kdx_positive_fbits(buf, stride, 30);
-				u32 z31 = kdx_positive_fbits(buf, stride, 31);
-				u32 z32 = kdx_positive_fbits(buf, stride, 32);
-				u32 best = 0;
-				u32 topIdx = 29;
-
-				if (z30 > best) { best = z30; topIdx = 30; }
-				if (z31 > best) { best = z31; topIdx = 31; }
-				if (z32 > best) { best = z32; topIdx = 32; }
-				if (best > z29) {
-					map[5] = 29;
-					map[6] = (u8)topIdx;
-				} else {
-					map[5] = 28;
-					map[6] = 29;
-				}
-			} else {
-				memcpy(map, kdx_bone_map70, sizeof(map));
-			}
-		}
-		else if (cnt == 68)
-			memcpy(map, kdx_bone_map68, sizeof(map));
-		else if (cnt == 65)
-			memcpy(map, kdx_bone_map65, sizeof(map));
-		else
+		if (cnt < 40 || cnt > 80)
 			continue;
-		if (cnt > 70)
-			cnt = 70;
 		need = cnt * stride;
 		if (need > 4096)
 			continue;
 		if (kdx_r(t, q, buf, need))
 			continue;
+
+		{
+			static const u8 cand_head[] = { 5, 6, 7, 8, 11, 12 };
+			static const u8 cand_head_b[] = { 28, 29, 30, 31, 32 };
+			u8 head = 5, top = 6;
+
+			if (cnt == 70 &&
+			    memcmp(buf + 4 * stride + MESH_BONE_TRANS,
+				   buf + 5 * stride + MESH_BONE_TRANS, 12) == 0) {
+				memcpy(map, kdx_bone_map70b, sizeof(map));
+				kdx_pick_top2(buf, stride, cnt, cand_head_b,
+					      ARRAY_SIZE(cand_head_b), &head, &top);
+			} else {
+				if (cnt == 68)
+					memcpy(map, kdx_bone_map68, sizeof(map));
+				else if (cnt == 65)
+					memcpy(map, kdx_bone_map65, sizeof(map));
+				else
+					memcpy(map, kdx_bone_map70, sizeof(map));
+				kdx_pick_top2(buf, stride, cnt, cand_head,
+					      ARRAY_SIZE(cand_head), &head, &top);
+			}
+			map[5] = head;
+			map[6] = top;
+		}
 
 		e = &bf->ent[bf->count];
 		e->actor = a;
