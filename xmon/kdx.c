@@ -66,6 +66,8 @@ static struct kdx_offsets kdx_ofs = {
 	.mesh_bone_stride = 0x30u,
 	.mesh_bone_trans = 0x10u,
 	.mesh_component_to_world = 0x1F0u,
+	.mesh_skeletal_mesh = 0x828u,
+	.skeletal_raw_bone_info = 0x220u,
 };
 
 #define R_GUOBJECTARRAY        ((u64)kdx_ofs.r_guobjects)
@@ -99,6 +101,8 @@ static struct kdx_offsets kdx_ofs = {
 #define MESH_BONE_STRIDE       (kdx_ofs.mesh_bone_stride)
 #define MESH_BONE_TRANS        (kdx_ofs.mesh_bone_trans)
 #define MESH_COMPONENT_TO_WORLD (kdx_ofs.mesh_component_to_world)
+#define MESH_SKELETAL_MESH     (kdx_ofs.mesh_skeletal_mesh)
+#define SKELETAL_RAW_BONE_INFO (kdx_ofs.skeletal_raw_bone_info)
 #define FUOBJECT_ITEM_SIZE     0x18
 
 #define KDX_DEV_NAME   "nvmem"
@@ -756,6 +760,110 @@ static void kdx_pick_top2(const u8 *buf, u32 stride, u32 cnt,
 	*head = (si >= 0) ? (u8)si : (u8)bi;
 }
 
+/* --------------------- bone-name based layout mapping -------------------- */
+
+#define KDX_SKEL_CACHE 24
+struct kdx_skel_cache_ent {
+	u64 skel;
+	u64 info;
+	u32 cnt;
+	u32 valid;
+	u8 map[KDX_BONE_IDX_COUNT];
+};
+static struct kdx_skel_cache_ent kdx_skel_cache[KDX_SKEL_CACHE];
+static u32 kdx_skel_next;
+
+static int kdx_build_name_map(struct task_struct *t, u64 info, u32 cnt, u8 *map)
+{
+	int pelvis = -1, spine = -1, spine1 = -1, spine2 = -1, neck = -1;
+	int head = -1, headtop = -1;
+	int clav[2] = {-1, -1}, upper[2] = {-1, -1}, fore[2] = {-1, -1};
+	int hand[2] = {-1, -1}, finger[2] = {-1, -1};
+	int thigh[2] = {-1, -1}, calf[2] = {-1, -1}, foot[2] = {-1, -1}, toe[2] = {-1, -1};
+	u32 i, n = cnt < KDX_MAX_BONE_NAMES ? cnt : KDX_MAX_BONE_NAMES;
+
+	for (i = 0; i < n; i++) {
+		u32 fn = 0;
+		char nm[KDX_BONE_NAME_LEN];
+		bool twist;
+		int side;
+
+		if (kdx_r(t, info + (u64)i * 16, &fn, 4))
+			continue;
+		if (kdx_fname(t, fn, nm, sizeof(nm)))
+			continue;
+
+		if (kdx_icontains(nm, "Pelvis")) { if (pelvis < 0) pelvis = (int)i; continue; }
+		if (kdx_icontains(nm, "Spine2")) { spine2 = (int)i; continue; }
+		if (kdx_icontains(nm, "Spine1")) { spine1 = (int)i; continue; }
+		if (kdx_icontains(nm, "Spine")) { if (spine < 0) spine = (int)i; continue; }
+		if (kdx_icontains(nm, "Neck")) { if (neck < 0) neck = (int)i; continue; }
+		if (kdx_icontains(nm, "HeadNub")) { headtop = (int)i; continue; }
+		if (kdx_icontains(nm, "Head")) { if (head < 0) head = (int)i; continue; }
+
+		twist = kdx_icontains(nm, "Twist") || kdx_icontains(nm, "Roll");
+		if (twist)
+			continue;
+		if (kdx_icontains(nm, "-L-") || kdx_icontains(nm, "Left") || kdx_icontains(nm, "_L_"))
+			side = 0;
+		else if (kdx_icontains(nm, "-R-") || kdx_icontains(nm, "Right") || kdx_icontains(nm, "_R_"))
+			side = 1;
+		else
+			continue;
+
+		if (kdx_icontains(nm, "Clavicle")) { if (clav[side] < 0) clav[side] = (int)i; }
+		else if (kdx_icontains(nm, "UpperArm")) { if (upper[side] < 0) upper[side] = (int)i; }
+		else if (kdx_icontains(nm, "Forearm") || kdx_icontains(nm, "LowerArm")) { if (fore[side] < 0) fore[side] = (int)i; }
+		else if (kdx_icontains(nm, "Hand")) { if (hand[side] < 0) hand[side] = (int)i; }
+		else if (kdx_icontains(nm, "Finger")) { if (finger[side] < 0) finger[side] = (int)i; }
+		else if (kdx_icontains(nm, "Thigh")) { if (thigh[side] < 0) thigh[side] = (int)i; }
+		else if (kdx_icontains(nm, "Calf") || kdx_icontains(nm, "LowerLeg")) { if (calf[side] < 0) calf[side] = (int)i; }
+		else if (kdx_icontains(nm, "Foot")) { if (foot[side] < 0) foot[side] = (int)i; }
+		else if (kdx_icontains(nm, "Toe")) { if (toe[side] < 0) toe[side] = (int)i; }
+	}
+
+	if (pelvis < 0 || spine < 0 || neck < 0 || head < 0)
+		return -1;
+	if (upper[0] < 0 && upper[1] < 0)
+		return -1;
+	if (thigh[0] < 0 && thigh[1] < 0)
+		return -1;
+
+	map[0] = (u8)pelvis;
+	map[1] = (u8)spine;
+	map[2] = (u8)(spine1 >= 0 ? spine1 : spine);
+	map[3] = (u8)(spine2 >= 0 ? spine2 : (spine1 >= 0 ? spine1 : spine));
+	map[4] = (u8)neck;
+	map[5] = (u8)head;
+	map[6] = (u8)(headtop >= 0 ? headtop : head);
+	for (i = 0; i < 2; i++) {
+		u32 b = 7 + i * 5;
+		u32 l = 17 + i * 8;
+		int c = clav[i] >= 0 ? clav[i] : (upper[i] >= 0 ? upper[i] : hand[i]);
+		int u = upper[i] >= 0 ? upper[i] : (hand[i] >= 0 ? hand[i] : c);
+		int f = fore[i] >= 0 ? fore[i] : (hand[i] >= 0 ? hand[i] : u);
+		int h = hand[i] >= 0 ? hand[i] : f;
+		int fg = finger[i] >= 0 ? finger[i] : h;
+		int th = thigh[i] >= 0 ? thigh[i] : (thigh[i ^ 1] >= 0 ? thigh[i ^ 1] : pelvis);
+		int ca = calf[i] >= 0 ? calf[i] : (calf[i ^ 1] >= 0 ? calf[i ^ 1] : th);
+		int fo = foot[i] >= 0 ? foot[i] : (foot[i ^ 1] >= 0 ? foot[i ^ 1] : ca);
+		int to = toe[i] >= 0 ? toe[i] : (toe[i ^ 1] >= 0 ? toe[i ^ 1] : fo);
+
+		if (c < 0 || u < 0 || f < 0 || h < 0 || fg < 0)
+			return -1;
+		map[b + 0] = (u8)c;
+		map[b + 1] = (u8)u;
+		map[b + 2] = (u8)f;
+		map[b + 3] = (u8)h;
+		map[b + 4] = (u8)fg;
+		map[l + 0] = (u8)th;
+		map[l + 1] = (u8)ca;
+		map[l + 2] = (u8)fo;
+		map[l + 3] = (u8)to;
+	}
+	return 0;
+}
+
 static int kdx_scan_bones(struct task_struct *t, struct kdx_bone_frame *bf)
 {
 	u64 actors = 0;
@@ -811,6 +919,35 @@ static int kdx_scan_bones(struct task_struct *t, struct kdx_bone_frame *bf)
 			static const u8 cand_head[] = { 5, 6, 7, 8, 11, 12 };
 			static const u8 cand_head_b[] = { 28, 29, 30, 31, 32 };
 			u8 head = 5, top = 6;
+			bool mapped = false;
+			u64 skel = 0, info = 0;
+			u32 icnt = 0, ci;
+
+			if (!kdx_u64(t, mesh + MESH_SKELETAL_MESH, &skel) && kdx_ptr(skel) &&
+			    !kdx_u64(t, skel + SKELETAL_RAW_BONE_INFO, &info) && kdx_ptr(info) &&
+			    !kdx_u32(t, skel + SKELETAL_RAW_BONE_INFO + 8, &icnt) && icnt == cnt) {
+				for (ci = 0; ci < KDX_SKEL_CACHE; ci++) {
+					struct kdx_skel_cache_ent *ce = &kdx_skel_cache[ci];
+
+					if (ce->valid && ce->skel == skel && ce->info == info && ce->cnt == cnt) {
+						memcpy(map, ce->map, sizeof(map));
+						mapped = true;
+						break;
+					}
+				}
+				if (!mapped && kdx_build_name_map(t, info, cnt, map) == 0) {
+					struct kdx_skel_cache_ent *ce = &kdx_skel_cache[kdx_skel_next++ % KDX_SKEL_CACHE];
+
+					ce->skel = skel;
+					ce->info = info;
+					ce->cnt = cnt;
+					ce->valid = 1;
+					memcpy(ce->map, map, sizeof(map));
+					mapped = true;
+				}
+			}
+			if (mapped)
+				goto bone_map_ready;
 
 			if (cnt == 70 &&
 			    memcmp(buf + 4 * stride + MESH_BONE_TRANS,
@@ -831,6 +968,7 @@ static int kdx_scan_bones(struct task_struct *t, struct kdx_bone_frame *bf)
 			map[5] = head;
 			map[6] = top;
 		}
+bone_map_ready:
 
 		e = &bf->ent[bf->count];
 		e->actor = a;
@@ -1135,6 +1273,57 @@ static long kdx_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		if (!ret && copy_to_user(u, bf, sizeof(*bf)))
 			ret = -EFAULT;
 		kfree(bf);
+		return ret;
+	}
+	case KDX_BONE_NAMES: {
+		struct kdx_bone_names_req *rq;
+		struct task_struct *t;
+		u64 mesh = 0, skel = 0, info = 0;
+		u32 icnt = 0, i;
+
+		rq = kzalloc(sizeof(*rq), GFP_KERNEL);
+		if (!rq)
+			return -ENOMEM;
+		if (copy_from_user(rq, u, sizeof(*rq))) {
+			kfree(rq);
+			return -EFAULT;
+		}
+		mutex_lock(&kdx_lock);
+		if (!kdx_pid || !rq->actor) {
+			ret = -ENOENT;
+		} else {
+			t = kdx_get_task(kdx_pid);
+			if (!t) {
+				ret = -ESRCH;
+			} else {
+				ret = kdx_u64(t, rq->actor + CHAR_MESH, &mesh);
+				if (!ret && (!kdx_ptr(mesh) ||
+					     kdx_u64(t, mesh + MESH_SKELETAL_MESH, &skel) ||
+					     !kdx_ptr(skel) ||
+					     kdx_u64(t, skel + SKELETAL_RAW_BONE_INFO, &info) ||
+					     !kdx_ptr(info) ||
+					     kdx_u32(t, skel + SKELETAL_RAW_BONE_INFO + 8, &icnt)))
+					ret = -ENOENT;
+				if (!ret) {
+					if (icnt > KDX_MAX_BONE_NAMES)
+						icnt = KDX_MAX_BONE_NAMES;
+					rq->count = icnt;
+					for (i = 0; i < icnt; i++) {
+						u32 fn = 0;
+
+						if (kdx_r(t, info + (u64)i * 16, &fn, 4))
+							continue;
+						kdx_fname(t, fn, rq->name[i], KDX_BONE_NAME_LEN);
+					}
+				}
+				put_task_struct(t);
+			}
+		}
+		rq->status = (__s32)ret;
+		mutex_unlock(&kdx_lock);
+		if (copy_to_user(u, rq, sizeof(*rq)))
+			ret = -EFAULT;
+		kfree(rq);
 		return ret;
 	}
 	default:

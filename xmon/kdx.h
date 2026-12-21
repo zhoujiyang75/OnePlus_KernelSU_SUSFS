@@ -94,6 +94,8 @@ struct kdx_offsets {
     __u32 mesh_bone_stride;
     __u32 mesh_bone_trans;
     __u32 mesh_component_to_world;
+    __u32 mesh_skeletal_mesh;
+    __u32 skeletal_raw_bone_info;
 };
 
 /* Additional world objects collected by KDX_SCAN_EXT.  Coordinates are UE4
@@ -126,6 +128,15 @@ struct kdx_read_req {
     __u8 data[KDX_READ_MAX];
 };
 
+#define KDX_MAX_BONE_NAMES 80
+#define KDX_BONE_NAME_LEN  48
+struct kdx_bone_names_req {
+    __u64 actor;
+    __u32 count;
+    __s32 status;
+    char name[KDX_MAX_BONE_NAMES][KDX_BONE_NAME_LEN];
+};
+
 /* Selected component-space skeleton joints for each live player pawn. */
 struct kdx_bone_ent {
     __u64 actor;
@@ -153,5 +164,6 @@ struct kdx_bone_frame {
 #define KDX_SCAN_EXT     _IOR(KDX_IOC_MAGIC, 7, struct kdx_ext)
 #define KDX_READ         _IOWR(KDX_IOC_MAGIC, 8, struct kdx_read_req)
 #define KDX_POLL_BONES   _IOR(KDX_IOC_MAGIC, 9, struct kdx_bone_frame)
+#define KDX_BONE_NAMES   _IOWR(KDX_IOC_MAGIC, 10, struct kdx_bone_names_req)
 
 #endif /* KDX_DIAG_UAPI_H */
