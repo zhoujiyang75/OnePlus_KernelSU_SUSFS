@@ -687,7 +687,7 @@ static const u8 kdx_bone_map70[KDX_BONE_IDX_COUNT] = {
 /* 68-bone LOD/character layout: head at 7/8, arms 11..14/18 and 33..35/37/38,
  * legs 56..63. Normalised into the same 25 output slots. */
 static const u8 kdx_bone_map68[KDX_BONE_IDX_COUNT] = {
-	1, 2, 3, 4, 5, 7, 8,
+	1, 2, 3, 4, 5, 6, 8,
 	11, 12, 13, 14, 18,
 	33, 34, 35, 37, 38,
 	56, 57, 58, 59,
