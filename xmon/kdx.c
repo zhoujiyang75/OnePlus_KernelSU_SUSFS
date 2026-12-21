@@ -703,6 +703,26 @@ static const u8 kdx_bone_map65[KDX_BONE_IDX_COUNT] = {
 	57, 58, 59, 60
 };
 
+/* Alternate 70-bone layout (bone5 duplicates bone4, arms 7..11/35..39,
+ * legs 56..63).  Head slots 5/6 are selected dynamically below. */
+static const u8 kdx_bone_map70b[KDX_BONE_IDX_COUNT] = {
+	1, 2, 3, 4, 6, 29, 31,
+	7, 8, 9, 10, 11,
+	35, 36, 37, 38, 39,
+	56, 57, 58, 59,
+	60, 61, 62, 63
+};
+
+static u32 kdx_positive_fbits(const u8 *buf, u32 stride, u32 idx)
+{
+	u32 v = 0;
+
+	memcpy(&v, buf + idx * stride + MESH_BONE_TRANS + 8, 4);
+	if (v & 0x80000000u)
+		return 0;
+	return v;
+}
+
 static int kdx_scan_bones(struct task_struct *t, struct kdx_bone_frame *bf)
 {
 	u64 actors = 0;
@@ -728,7 +748,7 @@ static int kdx_scan_bones(struct task_struct *t, struct kdx_bone_frame *bf)
 	for (k = 0; k < an && bf->count < KDX_MAX_BONE_ENT; k++) {
 		u64 a = 0, mesh = 0, q = 0;
 		u32 cnt = 0, need, j;
-		const u8 *map;
+		u8 map[KDX_BONE_IDX_COUNT];
 		float tf[12];
 		struct kdx_bone_ent *e;
 
@@ -746,12 +766,37 @@ static int kdx_scan_bones(struct task_struct *t, struct kdx_bone_frame *bf)
 			continue;
 		if (kdx_u32(t, mesh + MESH_BONE_ARRAY + 8, &cnt) || cnt < 20 || cnt > 256)
 			continue;
-		if (cnt == 70)
-			map = kdx_bone_map70;
+		if (cnt == 70) {
+			const u8 *b4 = buf + 4 * stride + MESH_BONE_TRANS;
+			const u8 *b5 = buf + 5 * stride + MESH_BONE_TRANS;
+
+			if (memcmp(b4, b5, 12) == 0) {
+				memcpy(map, kdx_bone_map70b, sizeof(map));
+				u32 z29 = kdx_positive_fbits(buf, stride, 29);
+				u32 z30 = kdx_positive_fbits(buf, stride, 30);
+				u32 z31 = kdx_positive_fbits(buf, stride, 31);
+				u32 z32 = kdx_positive_fbits(buf, stride, 32);
+				u32 best = 0;
+				u32 topIdx = 29;
+
+				if (z30 > best) { best = z30; topIdx = 30; }
+				if (z31 > best) { best = z31; topIdx = 31; }
+				if (z32 > best) { best = z32; topIdx = 32; }
+				if (best > z29) {
+					map[5] = 29;
+					map[6] = (u8)topIdx;
+				} else {
+					map[5] = 28;
+					map[6] = 29;
+				}
+			} else {
+				memcpy(map, kdx_bone_map70, sizeof(map));
+			}
+		}
 		else if (cnt == 68)
-			map = kdx_bone_map68;
+			memcpy(map, kdx_bone_map68, sizeof(map));
 		else if (cnt == 65)
-			map = kdx_bone_map65;
+			memcpy(map, kdx_bone_map65, sizeof(map));
 		else
 			continue;
 		if (cnt > 70)
