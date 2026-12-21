@@ -878,6 +878,40 @@ static long kdx_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		kfree(ex);
 		return ret;
 	}
+	case KDX_READ: {
+		struct kdx_read_req *rq;
+		struct task_struct *t;
+
+		rq = kmalloc(sizeof(*rq), GFP_KERNEL);
+		if (!rq)
+			return -ENOMEM;
+		if (copy_from_user(rq, u, sizeof(*rq))) {
+			kfree(rq);
+			return -EFAULT;
+		}
+		if (rq->len == 0 || rq->len > KDX_READ_MAX) {
+			kfree(rq);
+			return -EINVAL;
+		}
+		mutex_lock(&kdx_lock);
+		if (!kdx_pid || !kdx_base) {
+			ret = -ENOENT;
+		} else {
+			t = kdx_get_task(kdx_pid);
+			if (!t) {
+				ret = -ESRCH;
+			} else {
+				ret = kdx_r(t, rq->addr, rq->data, rq->len);
+				put_task_struct(t);
+			}
+		}
+		rq->status = (__s32)ret;
+		mutex_unlock(&kdx_lock);
+		if (copy_to_user(u, rq, sizeof(*rq)))
+			ret = -EFAULT;
+		kfree(rq);
+		return ret;
+	}
 	default:
 		return -ENOTTY;
 	}

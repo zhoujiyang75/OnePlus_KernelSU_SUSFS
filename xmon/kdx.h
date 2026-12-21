@@ -110,6 +110,15 @@ struct kdx_ext {
     struct kdx_loot loot[KDX_MAX_LOOT];
 };
 
+/* Calibration-only readback used by the local bone-offset probe. */
+#define KDX_READ_MAX 4096
+struct kdx_read_req {
+    __u64 addr;
+    __u32 len;
+    __s32 status;
+    __u8 data[KDX_READ_MAX];
+};
+
 #define KDX_IOC_MAGIC    0x9d
 #define KDX_SET_TARGET   _IOW(KDX_IOC_MAGIC, 1, struct kdx_target)
 #define KDX_DISCOVER     _IOR(KDX_IOC_MAGIC, 2, struct kdx_world)
@@ -117,5 +126,6 @@ struct kdx_ext {
 #define KDX_SET_OFFSETS  _IOW(KDX_IOC_MAGIC, 6, struct kdx_offsets)
 #define KDX_RESET        _IO(KDX_IOC_MAGIC, 5)
 #define KDX_SCAN_EXT     _IOR(KDX_IOC_MAGIC, 7, struct kdx_ext)
+#define KDX_READ         _IOWR(KDX_IOC_MAGIC, 8, struct kdx_read_req)
 
 #endif /* KDX_DIAG_UAPI_H */
