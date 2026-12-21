@@ -694,6 +694,15 @@ static const u8 kdx_bone_map68[KDX_BONE_IDX_COUNT] = {
 	60, 61, 62, 63
 };
 
+/* 65-bone layout: head 6/8, arms 11..15 and 32..36, legs 53..60. */
+static const u8 kdx_bone_map65[KDX_BONE_IDX_COUNT] = {
+	1, 2, 3, 4, 5, 6, 8,
+	11, 12, 13, 14, 15,
+	32, 33, 34, 35, 36,
+	53, 54, 55, 56,
+	57, 58, 59, 60
+};
+
 static int kdx_scan_bones(struct task_struct *t, struct kdx_bone_frame *bf)
 {
 	u64 actors = 0;
@@ -741,6 +750,8 @@ static int kdx_scan_bones(struct task_struct *t, struct kdx_bone_frame *bf)
 			map = kdx_bone_map70;
 		else if (cnt == 68)
 			map = kdx_bone_map68;
+		else if (cnt == 65)
+			map = kdx_bone_map65;
 		else
 			continue;
 		if (cnt > 70)
