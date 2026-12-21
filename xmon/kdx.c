@@ -62,7 +62,7 @@ static struct kdx_offsets kdx_ofs = {
 	.char_health = 0x1060u,
 	.char_bdead = 0x10E0u,
 	.char_mesh = 0x658u,
-	.mesh_bone_array = 0x848u,
+	.mesh_bone_array = 0x858u,
 	.mesh_bone_stride = 0x30u,
 	.mesh_bone_trans = 0x10u,
 	.mesh_component_to_world = 0x1F0u,
@@ -676,12 +676,22 @@ static int kdx_scan_ext(struct task_struct *t, struct kdx_ext *ex)
  * The kernel only copies floats (no FPU use); the client applies the
  * quaternion/translation/scale and projects each joint.
  */
-static const u8 kdx_bone_idx[KDX_BONE_IDX_COUNT] = {
+static const u8 kdx_bone_map70[KDX_BONE_IDX_COUNT] = {
 	1, 2, 3, 4, 5, 6, 8,            /* pelvis -> spine -> neck -> head */
 	13, 14, 15, 16, 17,             /* arm A: clavicle -> shoulder -> elbow -> wrist -> finger */
 	35, 36, 37, 38, 39,             /* arm B */
 	58, 59, 60, 61,                 /* leg A: hip -> knee -> ankle -> toe */
 	62, 63, 64, 65                  /* leg B */
+};
+
+/* 68-bone LOD/character layout: head at 7/8, arms 11..14/18 and 33..35/37/38,
+ * legs 56..63. Normalised into the same 25 output slots. */
+static const u8 kdx_bone_map68[KDX_BONE_IDX_COUNT] = {
+	1, 2, 3, 4, 5, 7, 8,
+	11, 12, 13, 14, 18,
+	33, 34, 35, 37, 38,
+	56, 57, 58, 59,
+	60, 61, 62, 63
 };
 
 static int kdx_scan_bones(struct task_struct *t, struct kdx_bone_frame *bf)
@@ -709,6 +719,7 @@ static int kdx_scan_bones(struct task_struct *t, struct kdx_bone_frame *bf)
 	for (k = 0; k < an && bf->count < KDX_MAX_BONE_ENT; k++) {
 		u64 a = 0, mesh = 0, q = 0;
 		u32 cnt = 0, need, j;
+		const u8 *map;
 		float tf[12];
 		struct kdx_bone_ent *e;
 
@@ -726,6 +737,12 @@ static int kdx_scan_bones(struct task_struct *t, struct kdx_bone_frame *bf)
 			continue;
 		if (kdx_u32(t, mesh + MESH_BONE_ARRAY + 8, &cnt) || cnt < 20 || cnt > 256)
 			continue;
+		if (cnt == 70)
+			map = kdx_bone_map70;
+		else if (cnt == 68)
+			map = kdx_bone_map68;
+		else
+			continue;
 		if (cnt > 70)
 			cnt = 70;
 		need = cnt * stride;
@@ -741,7 +758,7 @@ static int kdx_scan_bones(struct task_struct *t, struct kdx_bone_frame *bf)
 		memcpy(e->trans, tf + 4, 12);
 		memcpy(e->scale, tf + 8, 12);
 		for (j = 0; j < KDX_BONE_IDX_COUNT; j++) {
-			u32 idx = kdx_bone_idx[j];
+			u32 idx = map[j];
 			u32 off;
 
 			if (idx >= cnt)
