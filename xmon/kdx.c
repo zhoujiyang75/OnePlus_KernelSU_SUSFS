@@ -61,6 +61,11 @@ static struct kdx_offsets kdx_ofs = {
 	.char_bisai = 0xB94u,
 	.char_health = 0x1060u,
 	.char_bdead = 0x10E0u,
+	.char_mesh = 0x658u,
+	.mesh_bone_array = 0x848u,
+	.mesh_bone_stride = 0x30u,
+	.mesh_bone_trans = 0x10u,
+	.mesh_component_to_world = 0x1F0u,
 };
 
 #define R_GUOBJECTARRAY        ((u64)kdx_ofs.r_guobjects)
@@ -89,6 +94,11 @@ static struct kdx_offsets kdx_ofs = {
 #define CHAR_BISAI             (kdx_ofs.char_bisai)
 #define CHAR_HEALTH            (kdx_ofs.char_health)
 #define CHAR_BDEAD             (kdx_ofs.char_bdead)
+#define CHAR_MESH              (kdx_ofs.char_mesh)
+#define MESH_BONE_ARRAY        (kdx_ofs.mesh_bone_array)
+#define MESH_BONE_STRIDE       (kdx_ofs.mesh_bone_stride)
+#define MESH_BONE_TRANS        (kdx_ofs.mesh_bone_trans)
+#define MESH_COMPONENT_TO_WORLD (kdx_ofs.mesh_component_to_world)
 #define FUOBJECT_ITEM_SIZE     0x18
 
 #define KDX_DEV_NAME   "nvmem"
@@ -655,6 +665,98 @@ static int kdx_scan_ext(struct task_struct *t, struct kdx_ext *ex)
 	return 0;
 }
 
+/* ------------------------- real skeleton extraction ---------------------- */
+
+/*
+ * Calibrated on PUBGM 1.39.13 (OPD2413, x64):
+ *   ASTExtraPlayerCharacter + 0x658 -> USkeletalMeshComponent
+ *   mesh + 0x1F0                   -> ComponentToWorld FTransform
+ *   mesh + 0x848                   -> TArray<FTransform> bone array
+ *   FTransform stride 0x30, Translation at +0x10
+ * The kernel only copies floats (no FPU use); the client applies the
+ * quaternion/translation/scale and projects each joint.
+ */
+static const u8 kdx_bone_idx[KDX_BONE_IDX_COUNT] = {
+	1, 2, 3, 4, 5, 6, 8,            /* pelvis -> spine -> neck -> head */
+	13, 14, 15, 16, 17,             /* arm A: clavicle -> shoulder -> elbow -> wrist -> finger */
+	35, 36, 37, 38, 39,             /* arm B */
+	58, 59, 60, 61,                 /* leg A: hip -> knee -> ankle -> toe */
+	62, 63, 64, 65                  /* leg B */
+};
+
+static int kdx_scan_bones(struct task_struct *t, struct kdx_bone_frame *bf)
+{
+	u64 actors = 0;
+	u32 an = 0, k;
+	u32 stride = MESH_BONE_STRIDE;
+	u8 *buf;
+	char cn[48];
+
+	memset(bf, 0, sizeof(*bf));
+	if (!kdx_pl)
+		return -ENOENT;
+	if (stride < 0x20 || stride > 0x80)
+		return -EINVAL;
+	if (kdx_u64(t, kdx_pl + LEVEL_AACTORS, &actors) || !kdx_ptr(actors))
+		return -ENOENT;
+	if (kdx_u32(t, kdx_pl + LEVEL_AACTORS_NUM, &an) || !an || an > KDX_MAX_ACTORS)
+		return -ENOENT;
+
+	buf = kmalloc(4096, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	for (k = 0; k < an && bf->count < KDX_MAX_BONE_ENT; k++) {
+		u64 a = 0, mesh = 0, q = 0;
+		u32 cnt = 0, need, j;
+		float tf[12];
+		struct kdx_bone_ent *e;
+
+		if (kdx_u64(t, actors + (u64)k * 8, &a) || !kdx_ptr(a))
+			continue;
+		if (kdx_class_name(t, a, cn, sizeof(cn)))
+			continue;
+		if (!kdx_is_player_pawn(cn))
+			continue;
+		if (kdx_u64(t, a + CHAR_MESH, &mesh) || !kdx_ptr(mesh))
+			continue;
+		if (kdx_r(t, mesh + MESH_COMPONENT_TO_WORLD, tf, sizeof(tf)))
+			continue;
+		if (kdx_u64(t, mesh + MESH_BONE_ARRAY, &q) || !kdx_ptr(q))
+			continue;
+		if (kdx_u32(t, mesh + MESH_BONE_ARRAY + 8, &cnt) || cnt < 20 || cnt > 256)
+			continue;
+		if (cnt > 70)
+			cnt = 70;
+		need = cnt * stride;
+		if (need > 4096)
+			continue;
+		if (kdx_r(t, q, buf, need))
+			continue;
+
+		e = &bf->ent[bf->count];
+		e->actor = a;
+		e->count = KDX_BONE_IDX_COUNT;
+		memcpy(e->quat, tf, 16);
+		memcpy(e->trans, tf + 4, 12);
+		memcpy(e->scale, tf + 8, 12);
+		for (j = 0; j < KDX_BONE_IDX_COUNT; j++) {
+			u32 idx = kdx_bone_idx[j];
+			u32 off;
+
+			if (idx >= cnt)
+				continue;
+			off = idx * stride + MESH_BONE_TRANS;
+			if (off + 12 > need)
+				continue;
+			memcpy(e->bone[j], buf + off, 12);
+		}
+		bf->count++;
+	}
+	kfree(buf);
+	return 0;
+}
+
 /* -------------------- autonomous target / device node -------------------- */
 
 /*
@@ -910,6 +1012,31 @@ static long kdx_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
 		if (copy_to_user(u, rq, sizeof(*rq)))
 			ret = -EFAULT;
 		kfree(rq);
+		return ret;
+	}
+	case KDX_POLL_BONES: {
+		struct kdx_bone_frame *bf;
+		struct task_struct *t;
+
+		bf = kzalloc(sizeof(*bf), GFP_KERNEL);
+		if (!bf)
+			return -ENOMEM;
+		mutex_lock(&kdx_lock);
+		if (!kdx_pid || !kdx_world) {
+			ret = -ENOENT;
+		} else {
+			t = kdx_get_task(kdx_pid);
+			if (!t) {
+				ret = -ESRCH;
+			} else {
+				ret = kdx_scan_bones(t, bf);
+				put_task_struct(t);
+			}
+		}
+		mutex_unlock(&kdx_lock);
+		if (!ret && copy_to_user(u, bf, sizeof(*bf)))
+			ret = -EFAULT;
+		kfree(bf);
 		return ret;
 	}
 	default:
