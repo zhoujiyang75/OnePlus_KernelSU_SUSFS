@@ -95,7 +95,7 @@ static struct kdx_offsets kdx_ofs = {
 #define KDX_BATCH      256
 #define KDX_CCACHE_SZ  1024
 #define KDX_MAX_ACTORS 8192
-#define KDX_APP_UID    10349
+#define KDX_APP_UID    10363
 #define KDX_APP_GID    10349
 #define KDX_TARGET_COMM "com.tencent.tmg"
 #define KDX_TARGET_COMM2 "MainThread-UE4"
