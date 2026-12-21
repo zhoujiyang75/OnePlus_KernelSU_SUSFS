@@ -100,7 +100,7 @@ static struct kdx_offsets kdx_ofs = {
 #define KDX_TARGET_COMM "com.tencent.tmg"
 #define KDX_TARGET_COMM2 "MainThread-UE4"
 #define KDX_NODE_NAME  "ashmem7c4e2a91"
-#define KDX_CLASS_NAME "ashmem"
+#define KDX_CLASS_NAME "kdx"
 
 struct kdx_item { __u64 obj; __u64 a; __u64 b; };
 
